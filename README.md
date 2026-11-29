@@ -1,5 +1,17 @@
 # AAS ONE POS — Desktop (Windows) + Tablet (PWA)
 
+**Web app (install on tablet/phone):** https://joebagsilver.github.io/aas-one-pos/  
+**Windows installer:** https://github.com/joebagsilver/aas-one-pos/releases/latest
+
+The Apps Script backend (`backend/Code.gs`) is intentionally not in this public repository.
+
+## Publishing an update
+```bash
+git add -A && git commit -m "Update" && git push
+git subtree split --prefix app -b gh-pages && git push -f origin gh-pages
+```
+Bump `CACHE` in `app/sw.js` first so installed tablets pick up the change.
+
 Source: `AAS_ONE_POS_Management_Upgrade (3)` (the newest build, which includes payment proofs, foam-shampoo counter, Stock In and CFO keys).
 The POS page is unchanged apart from 5 lines added in `<head>` (manifest, icons, `aas-shell.js`). Check with:
 `diff source/AAS_ONE_POS.original.html app/index.html`
