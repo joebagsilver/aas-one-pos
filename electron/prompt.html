@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<title>AAS ONE POS</title>
+<style>
+  :root{color-scheme:dark;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+  body{margin:0;background:#15171a;color:#f9f9fa;padding:20px;display:grid;gap:14px}
+  p{margin:0;line-height:1.5;white-space:pre-wrap}
+  input{min-height:44px;border-radius:11px;border:1px solid #343638;background:#1d2024;color:#f9f9fa;padding:0 12px;font:inherit}
+  input:focus-visible,button:focus-visible{outline:2px solid #ffd24b;outline-offset:2px}
+  .row{display:flex;gap:8px;justify-content:flex-end}
+  button{min-height:44px;border-radius:11px;padding:0 18px;border:1px solid #343638;background:#1d2024;color:#f9f9fa;font:inherit;cursor:pointer}
+  button.gold{background:#ffd24b;border-color:#ffd24b;color:#111;font-weight:700}
+</style>
+</head>
+<body>
+<form id="f">
+  <p id="msg"></p>
+  <input id="val" autocomplete="off" style="width:100%;box-sizing:border-box;margin-top:14px">
+  <div class="row" style="margin-top:14px"><button type="button" id="cancel">Cancel</button><button type="submit" class="gold">OK</button></div>
+</form>
+<script src="prompt.js"></script>
+</body>
+</html>

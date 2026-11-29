@@ -1,0 +1,8 @@
+node_modules/
+dist/
+smoke-output/
+.DS_Store
+# Private: Apps Script backend and original package stay off the public repo
+backend/
+source/
+cloud/.env

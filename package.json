@@ -1,0 +1,52 @@
+{
+  "name": "aas-one-pos",
+  "productName": "AAS ONE POS",
+  "version": "1.0.0",
+  "description": "AAS ONE POS — Aesthetic Auto Spa cashier terminal (Electron + PWA)",
+  "author": "Aesthetic Auto Spa",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "node scripts/smoke.mjs",
+    "serve:pwa": "node scripts/serve.mjs",
+    "dist:win": "electron-builder --win nsis --x64",
+    "dist:win:portable": "electron-builder --win portable --x64",
+    "pack": "electron-builder --dir"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "ph.aestheticautospa.onepos",
+    "productName": "AAS ONE POS",
+    "copyright": "Aesthetic Auto Spa",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": [
+      "electron/**/*",
+      "app/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.png",
+      "artifactName": "AAS-ONE-POS-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "AAS-ONE-POS-Portable-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "AAS ONE POS",
+      "deleteAppDataOnUninstall": false
+    },
+    "mac": { "target": "dir", "icon": "build/icon.png" }
+  }
+}
