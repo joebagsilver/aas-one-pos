@@ -9,7 +9,8 @@
  *   4. adds Preview / Printer buttons to receipt dialogs (Electron only),
  *   5. registers the PWA service worker and asks for persistent storage,
  *   6. fills in the built-in Google backend address and hides that field,
- *      so staff sign in with only their access type and PIN / access key.
+ *      so staff sign in with only their access type and PIN / access key,
+ *   7. suggests car brands in "Vehicle make / model" as you type (To → Toyota, Hn → Honda).
  */
 (function () {
   'use strict';
@@ -277,11 +278,116 @@
       .observe(document.body, { childList: true, subtree: true });
   }
 
+  /* ---------- Car brand suggestions (Vehicle make / model) ---------- */
+
+  // Ordered by how common they are in the Philippines; ties go to the earlier brand.
+  var BRANDS = ['Toyota', 'Mitsubishi', 'Nissan', 'Honda', 'Ford', 'Isuzu', 'Suzuki', 'Hyundai', 'Kia',
+    'Mazda', 'Chevrolet', 'Subaru', 'Geely', 'Chery', 'MG', 'BYD', 'GAC', 'Changan', 'Foton', 'JAC',
+    'Jetour', 'GWM', 'Haval', 'Tank', 'Maxus', 'Kaicene', 'Lexus', 'BMW', 'Mercedes-Benz', 'Audi',
+    'Volkswagen', 'Volvo', 'Porsche', 'Land Rover', 'Jaguar', 'Jeep', 'Dodge', 'RAM', 'Peugeot', 'Mini',
+    'Tesla', 'Tata', 'Mahindra', 'Hino', 'Fuso', 'Yamaha', 'Kawasaki', 'Ducati', 'Harley-Davidson',
+    'KTM', 'Royal Enfield'];
+
+  // Score: 0 = starts with what was typed, 1 = typed letters appear in order (Hn → Honda).
+  function brandMatches(query) {
+    var q = query.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!q) return BRANDS.slice();
+    var hits = [];
+    BRANDS.forEach(function (name, order) {
+      var n = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (n === q) return;                                     // already complete
+      if (n.indexOf(q) === 0) { hits.push([0, order, name]); return; }
+      if (n.charAt(0) !== q.charAt(0)) return;
+      var i = 0;
+      for (var k = 0; k < n.length && i < q.length; k++) if (n.charAt(k) === q.charAt(i)) i++;
+      if (i === q.length) hits.push([1, order, name]);
+    });
+    hits.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    return hits.map(function (h) { return h[2]; });
+  }
+
+  var BRAND_CSS =
+    '.aas-brands{position:absolute;left:0;right:0;top:100%;z-index:50;margin-top:4px;max-height:240px;overflow:auto;' +
+    'background:#15171a;border:1px solid rgba(214,174,82,.55);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.5)}' +
+    '.aas-brands button{display:block;width:100%;text-align:left;padding:10px 12px;border:0;background:none;color:#f3f3f3;font:inherit;cursor:pointer}' +
+    '.aas-brands button.on,.aas-brands button:hover{background:rgba(214,174,82,.22);color:#fff}' +
+    '.aas-brands b{color:#e2b85c}';
+
+  var brandBox = null, brandIndex = 0;
+
+  function closeBrands() { if (brandBox) { brandBox.remove(); brandBox = null; } }
+
+  function pickBrand(input, name) {
+    var rest = input.value.replace(/^\S*\s*/, '');            // keep any model already typed
+    input.value = name + ' ' + rest;
+    closeBrands();
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new Event('input', { bubbles: true })); // POS saves it as usual
+  }
+
+  function showBrands(input) {
+    var value = input.value;
+    var typing = value.indexOf(' ') === -1;                    // only while on the first word
+    var list = typing ? brandMatches(value) : [];
+    if (!list.length) { closeBrands(); return; }
+    var field = input.closest('.field') || input.parentNode;
+    if (getComputedStyle(field).position === 'static') field.style.position = 'relative';
+    if (!brandBox || brandBox.parentNode !== field) {
+      closeBrands();
+      brandBox = document.createElement('div');
+      brandBox.className = 'aas-brands';
+      brandBox.setAttribute('role', 'listbox');
+      field.appendChild(brandBox);
+    }
+    brandIndex = 0;
+    var q = value.trim().length;
+    brandBox.innerHTML = list.map(function (name, i) {
+      var shown = name.toLowerCase().indexOf(value.trim().toLowerCase()) === 0 && q
+        ? '<b>' + esc(name.slice(0, q)) + '</b>' + esc(name.slice(q)) : esc(name);
+      return '<button type="button" role="option" data-brand="' + esc(name) + '"' + (i === 0 ? ' class="on"' : '') + '>' + shown + '</button>';
+    }).join('');
+  }
+
+  function moveBrand(step) {
+    var items = brandBox.querySelectorAll('button');
+    items[brandIndex].classList.remove('on');
+    brandIndex = (brandIndex + step + items.length) % items.length;
+    items[brandIndex].classList.add('on');
+    items[brandIndex].scrollIntoView({ block: 'nearest' });
+  }
+
+  function initBrandSuggest() {
+    styleEl('aas-brand-style').textContent = BRAND_CSS;
+    function isModel(el) { return el && el.id === 'model' && el.tagName === 'INPUT'; }
+    document.addEventListener('focusin', function (ev) { if (isModel(ev.target)) showBrands(ev.target); });
+    document.addEventListener('input', function (ev) { if (isModel(ev.target)) showBrands(ev.target); });
+    document.addEventListener('focusout', function (ev) { if (isModel(ev.target)) setTimeout(closeBrands, 150); });
+    document.addEventListener('keydown', function (ev) {
+      if (!brandBox || !isModel(ev.target)) return;
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); moveBrand(1); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); moveBrand(-1); }
+      else if (ev.key === 'Enter' || ev.key === 'Tab') {
+        if (ev.target.value.trim() === '' && ev.key === 'Tab') { closeBrands(); return; }
+        ev.preventDefault();
+        pickBrand(ev.target, brandBox.querySelectorAll('button')[brandIndex].dataset.brand);
+      } else if (ev.key === 'Escape') closeBrands();
+    }, true);
+    // pointerdown fires before the input loses focus, so the tap always lands.
+    document.addEventListener('pointerdown', function (ev) {
+      var btn = ev.target.closest && ev.target.closest('.aas-brands [data-brand]');
+      if (!btn) return;
+      ev.preventDefault();
+      pickBrand(document.getElementById('model'), btn.dataset.brand);
+    });
+  }
+
   window.aasShell = Object.freeze({ preparePage: preparePage, openPrinterSettings: openPrinterSettings });
 
   document.addEventListener('DOMContentLoaded', function () {
     if (desktop) initDesktopUi();
     initBackendLock();
+    initBrandSuggest();
     initPwa();
   });
 })();
