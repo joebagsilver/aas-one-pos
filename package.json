@@ -12,7 +12,8 @@
     "serve:pwa": "node scripts/serve.mjs",
     "dist:win": "electron-builder --win nsis --x64",
     "dist:win:portable": "electron-builder --win portable --x64",
-    "pack": "electron-builder --dir"
+    "pack": "electron-builder --dir",
+    "dist:mac": "electron-builder --mac dmg --x64"
   },
   "devDependencies": {
     "electron": "^45.5.0",
@@ -22,7 +23,10 @@
     "appId": "ph.aestheticautospa.onepos",
     "productName": "AAS ONE POS",
     "copyright": "Aesthetic Auto Spa",
-    "directories": { "output": "dist", "buildResources": "build" },
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
     "files": [
       "electron/**/*",
       "app/**/*",
@@ -31,7 +35,14 @@
     ],
     "asar": true,
     "win": {
-      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "icon": "build/icon.png",
       "artifactName": "AAS-ONE-POS-Setup-${version}.${ext}"
     },
@@ -47,6 +58,22 @@
       "shortcutName": "AAS ONE POS",
       "deleteAppDataOnUninstall": false
     },
-    "mac": { "target": "dir", "icon": "build/icon.png" }
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.business",
+      "artifactName": "AAS-ONE-POS-${version}-mac.${ext}",
+      "identity": null
+    },
+    "dmg": {
+      "title": "AAS ONE POS ${version}"
+    }
   }
 }
