@@ -47,7 +47,7 @@ npm run smoke
 ```bash
 npm run dist:win
 ```
-Output: `dist/AAS-ONE-POS-Setup-1.0.1.exe`. Copy it to the cashier PC and run it. It installs per user and adds Desktop and Start Menu shortcuts.
+Output: `dist/AAS-ONE-POS-Setup-1.0.2.exe`. Copy it to the cashier PC and run it. It installs per user and adds Desktop and Start Menu shortcuts.
 It is unsigned, so Windows SmartScreen shows "Windows protected your PC". Click **More info → Run anyway**.
 Portable build (no install): `npm run dist:win:portable`.
 
