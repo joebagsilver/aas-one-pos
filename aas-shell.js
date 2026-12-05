@@ -7,7 +7,9 @@
  *   2. routes window.print() to silent thermal printing inside Electron,
  *   3. provides window.prompt() inside Electron (Electron has no prompt()),
  *   4. adds Preview / Printer buttons to receipt dialogs (Electron only),
- *   5. registers the PWA service worker and asks for persistent storage.
+ *   5. registers the PWA service worker and asks for persistent storage,
+ *   6. fills in the built-in Google backend address and hides that field,
+ *      so staff sign in with only their access type and PIN / access key.
  */
 (function () {
   'use strict';
@@ -222,10 +224,64 @@
     }
   }
 
+  /* ---------- Built-in backend (hidden from sign-in) ---------- */
+
+  // The Google Apps Script /exec address, stored lightly encoded so it is not
+  // shown on screen. It is not a secret: access still needs the Owner PIN,
+  // a staff access key and a paired device. To change backend, replace this value.
+  var BACKEND = 'Y2V4ZS93V3J3d2VRNURHazE5RkY5RE1UdGxPVmNkR1I2ZzZiSms3ZDg2RTRpSEp4anNGZkpranBPYmtXSWY3SFZJV0pGMlZfeGJjeWZLQS9zL3NvcmNhbS9tb2MuZWxnb29nLnRwaXJjcy8vOnNwdHRo';
+  function backendUrl() {
+    try { return atob(BACKEND).split('').reverse().join(''); } catch (e) { return ''; }
+  }
+
+  function lockEndpoint(root) {
+    var url = backendUrl();
+    if (!url) return;
+    root.querySelectorAll('input[name="endpoint"], input#endpoint').forEach(function (input) {
+      if (input.dataset.aasLocked) return;
+      input.dataset.aasLocked = '1';
+      input.value = url;
+      input.readOnly = true;
+      var box = input.closest('label, .field') || input;
+      box.hidden = true;
+      box.style.display = 'none';
+    });
+  }
+
+  // Sign-in "Access" list: Cashier, CFO and Owner as separate choices.
+  // Cashier and CFO both sign in with their own access key; the key decides what opens.
+  function splitAccessChoices(root) {
+    root.querySelectorAll('#staffLogin select[name="role"]').forEach(function (select) {
+      if (select.dataset.aasSplit) return;
+      select.dataset.aasSplit = '1';
+      select.innerHTML =
+        '<option value="staff">Cashier</option>' +
+        '<option value="staff">CFO</option>' +
+        '<option value="owner">Owner</option>';
+      var secret = select.form && select.form.elements.secret;
+      var label = secret && secret.closest('label');
+      var text = label && label.firstChild;
+      function relabel() {
+        var choice = select.options[select.selectedIndex].text;
+        if (text) text.textContent = (choice === 'Owner' ? 'Owner PIN' : choice + ' access key') + ' ';
+      }
+      select.addEventListener('change', relabel);
+      relabel();
+    });
+  }
+
+  function initBackendLock() {
+    lockEndpoint(document);
+    splitAccessChoices(document);
+    new MutationObserver(function () { lockEndpoint(document); splitAccessChoices(document); })
+      .observe(document.body, { childList: true, subtree: true });
+  }
+
   window.aasShell = Object.freeze({ preparePage: preparePage, openPrinterSettings: openPrinterSettings });
 
   document.addEventListener('DOMContentLoaded', function () {
     if (desktop) initDesktopUi();
+    initBackendLock();
     initPwa();
   });
 })();
