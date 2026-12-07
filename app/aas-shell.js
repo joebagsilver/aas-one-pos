@@ -521,3 +521,142 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
 })();
+
+/* 1.0.3: Lounge running tab. While the car is being washed, F&B the customer orders is added to the
+   car's open service order ("Add to running tab"). At Receive Payment the cashier collects service + tab
+   in one payment: the service sale and the F&B sale are both recorded (separate ledgers, as before),
+   and one combined receipt is printed. Tabs are kept on this cashier device until paid. */
+(function () {
+  var KEY = 'aas_fnb_tabs_v1';
+  function tabs() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } }
+  function saveTabs(t) { localStorage.setItem(KEY, JSON.stringify(t)); }
+  function priced(lines) { // price at today's menu; null if an item is no longer sold
+    var out = [];
+    for (var i = 0; i < lines.length; i++) {
+      var item = ((typeof menu !== 'undefined' && menu && menu.food) || []).find(function (f) { return f.id === lines[i].id && f.active !== false; });
+      if (!item) return null;
+      var found = out.find(function (o) { return o.id === item.id; });
+      if (found) { found.qty += lines[i].qty; found.amount = Math.round(item.price * 100) * found.qty / 100; continue; }
+      out.push({ id: item.id, name: item.name, price: item.price, qty: lines[i].qty, amount: Math.round(item.price * 100) * lines[i].qty / 100 });
+    }
+    return out;
+  }
+  function tabFor(ticketId) { var t = tabs()[ticketId]; return t && t.length ? t : null; }
+  function tabTotal(lines) { return lines ? foodTotal(lines) : 0; }
+  window.aasTabTotal = function (ticketId) { var t = tabFor(ticketId); var p = t && priced(t); return p ? tabTotal(p) : 0; };
+
+  // F&B page: "Add to running tab" for open service orders.
+  function enhanceFood() {
+    var form = document.getElementById('foodCheckout');
+    if (!form || form.querySelector('#aasTabPanel')) return;
+    var open = (db.tickets || []).filter(function (t) { return t.status === 'OPEN'; });
+    var panel = document.createElement('div');
+    panel.className = 'panel field';
+    panel.id = 'aasTabPanel';
+    panel.innerHTML = '<label for="aasTabTicket">Customer waiting in the lounge? Add to their running tab (pay later with the wash)</label>' +
+      (open.length ? '<select id="aasTabTicket"><option value="">Choose the car / open service order…</option>' +
+        open.map(function (t) {
+          var cur = window.aasTabTotal(t.id);
+          return '<option value="' + esc(t.id) + '">' + esc(t.draft.plate) + ' · ' + esc(t.draft.customerName) +
+            (cur ? ' · tab ' + php(cur) : '') + '</option>';
+        }).join('') + '</select><button type="button" class="btn" id="aasAddTab">Add to running tab</button>'
+        : '<small>No open service orders right now.</small>');
+    var payPanel = [].slice.call(form.children).reverse().find(function (el) { return el.classList.contains('panel'); });
+    form.insertBefore(panel, payPanel || null);
+    var btn = panel.querySelector('#aasAddTab');
+    if (btn) btn.addEventListener('click', function () {
+      if (!ensureCashier()) return;
+      var id = panel.querySelector('#aasTabTicket').value;
+      var ticket = db.tickets.find(function (t) { return t.id === id && t.status === 'OPEN'; });
+      var lines = currentFood();
+      if (!ticket) { alert('Choose the car / open service order.'); return; }
+      if (!lines.length) { alert('Enter the F&B quantities first.'); return; }
+      var all = tabs();
+      all[id] = (all[id] || []).concat(lines.map(function (l) { return { id: l.id, qty: l.qty, at: new Date().toISOString(), cashier: actingStaff }; }));
+      saveTabs(all);
+      foodDraft = { qty: {}, payment: 'Cash', tendered: '', reference: '' };
+      render();
+      alert('Added ' + php(foodTotal(lines)) + ' to the running tab of ' + ticket.draft.plate + '. Running tab: ' + php(window.aasTabTotal(id)) + '. It will be collected with the wash payment.');
+    });
+  }
+
+  // Receive Payment page: show the tab and the amount to collect.
+  function enhanceCheckout() {
+    var content = document.getElementById('content');
+    if (!content || content.querySelector('#aasTabNotice') || !window.activeTicketId && typeof activeTicketId === 'undefined') return;
+    if (!activeTicketId) return;
+    var t = tabFor(activeTicketId); if (!t) return;
+    var lines = priced(t); var ticket = currentTicket(); if (!ticket) return;
+    var div = document.createElement('div');
+    div.id = 'aasTabNotice';
+    div.className = 'security-note';
+    div.innerHTML = lines ? '<strong>Lounge running tab: ' + php(tabTotal(lines)) + '</strong><br>' +
+      lines.map(function (l) { return esc(l.qty + ' × ' + l.name) + ' ' + php(l.amount); }).join(' · ') +
+      '<br><strong>Collect service ' + php(ticket.amount) + ' + tab ' + php(tabTotal(lines)) + ' = ' +
+      php(Math.round((ticket.amount + tabTotal(lines)) * 100) / 100) + '</strong>' +
+      ' <button type="button" class="btn" id="aasClearTab">Remove tab items</button>'
+      : '<strong>Lounge tab has an item that is no longer on the menu.</strong> Remove the tab and re-add the F&B.' +
+        ' <button type="button" class="btn" id="aasClearTab">Remove tab items</button>';
+    var h = content.querySelector('h1, h2');
+    (h && h.parentElement ? h.parentElement : content).insertAdjacentElement('afterend', div);
+    div.querySelector('#aasClearTab').addEventListener('click', function () {
+      if (!confirm('Remove all lounge tab items from this order? Nothing will be charged for them.')) return;
+      var all = tabs(); delete all[activeTicketId]; saveTabs(all); render();
+    });
+  }
+
+  function combinedReceipt(service, food, tendered) {
+    var grand = Math.round((service.total + food.total) * 100) / 100;
+    var line = function (a, b) { return '<div class="rr"><span>' + esc(a) + '</span><b>' + esc(b) + '</b></div>'; };
+    document.getElementById('dialog').innerHTML = '<div class="modal-cover" role="dialog" aria-modal="true" aria-label="Receipt"><div class="modal thermal"><div class="receipt">' +
+      '<img src="' + logo + '" alt="Aesthetic Auto Spa logo"><div><b>AESTHETIC AUTO SPA</b></div><small>Premium Wash and Auto Detailing</small>' +
+      '<h3>RECEIPT</h3>' + line('Receipt', service.receiptNo) + line('F&B receipt', food.receiptNo) + line('Date', humanDate(service.createdAt)) +
+      line('Order', service.ticketNo || '') + line('Customer', service.customerName) + line('Plate', service.plate) + line('Cashier', service.cashier || '—') +
+      '<hr><b>Car wash</b>' + service.items.map(function (i) { return line(i.name, php(i.amount)); }).join('') + line('Subtotal', php(service.total)) +
+      '<hr><b>Lounge F&B</b>' + food.items.map(function (i) { return line(i.qty + ' × ' + i.name, php(i.amount)); }).join('') + line('Subtotal', php(food.total)) +
+      '<hr>' + line('TOTAL', php(grand)) + line('Payment', service.payment) +
+      (service.payment === 'Cash' ? line('Received', php(tendered)) + line('Change', php(Math.round((tendered - grand) * 100) / 100)) : '') +
+      (service.reference ? line('Reference', service.reference) : '') + '<hr><small>Transaction record</small></div>' +
+      '<div class="modal-actions"><button class="btn gold" data-action="print">Print / Save PDF</button><button class="btn" data-action="close">Close</button></div></div></div>';
+  }
+
+  function install() {
+    if (typeof window.completeSale !== 'function' || window.completeSale.aasTab) return;
+    var original = window.completeSale;
+    var wrapped = function () {
+      var ticket = typeof currentTicket === 'function' ? currentTicket() : null;
+      var tab = ticket && tabFor(ticket.id);
+      if (!tab) return original.apply(this, arguments);
+      var lines = priced(tab);
+      if (!lines) { alert('A lounge tab item is no longer on the menu. Remove the tab items and re-add them.'); return; }
+      var tabSum = tabTotal(lines), grand = Math.round((total() + tabSum) * 100) / 100;
+      var method = cart.payment, reference = (cart.reference || '').trim(), tendered = Number(cart.tendered);
+      if (method === 'Cash' && (!String(cart.tendered).trim() || !Number.isFinite(tendered) || tendered < grand)) {
+        alert('Cash received must cover the wash and the lounge tab: at least ' + php(grand) + '.'); return;
+      }
+      if (method === 'Cash') cart.tendered = String(Math.round((tendered - tabSum) * 100) / 100);
+      original.apply(this, arguments);
+      var paid = db.tickets.find(function (t) { return t.id === ticket.id; });
+      if (!paid || paid.status !== 'PAID') { if (method === 'Cash') cart.tendered = String(tendered); return; }
+      var id = uid();
+      var food = { id: id, queued: true, receiptNo: makeReceiptNo('FNB', id), createdAt: new Date().toISOString(), menuVersion: menu.version,
+        items: lines, total: tabSum, payment: method, tendered: method === 'Cash' ? tabSum : null, change: method === 'Cash' ? 0 : null,
+        reference: method === 'Cash' ? '' : reference, cashier: actingStaff };
+      if (!localWrite('food', food)) { alert('The wash was paid but the lounge tab could not be saved. Record it in F&B Checkout.'); return; }
+      var all = tabs(); delete all[ticket.id]; saveTabs(all);
+      var service = db.sales.find(function (s) { return s.id === paid.saleId; });
+      if (service) combinedReceipt(service, food, tendered);
+    };
+    wrapped.aasTab = true;
+    window.completeSale = wrapped;
+  }
+  function watch() {
+    install();
+    var content = document.getElementById('content');
+    if (content && window.MutationObserver) new MutationObserver(function () { enhanceFood(); enhanceCheckout(); })
+      .observe(content, { childList: true, subtree: true });
+    enhanceFood(); enhanceCheckout();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
+  window.addEventListener('load', install);
+})();
