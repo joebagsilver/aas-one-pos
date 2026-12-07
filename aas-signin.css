@@ -93,3 +93,10 @@
     width: min(420px, 100%);
   }
 }
+
+/* 1.0.3: sidebar scrolls instead of the footer note overlapping the last menu items. */
+@media (min-width: 761px) {
+  .side { overflow-y: auto; display: flex; flex-direction: column; }
+  .side .sidenote { position: static; margin-top: auto; padding-top: 16px; }
+}
+
