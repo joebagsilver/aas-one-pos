@@ -51,7 +51,7 @@
 <button data-tab="transactions"><span class="ico">▤</span>Transactions</button>
 <button data-tab="finance">Synced Finance</button>
 <button data-tab="reports"><span class="ico">▥</span>Sales Report</button>
-<button data-action="weeklyIncentives">Saturday Incentives</button>
+<button data-action="weeklyIncentives">Weekly Incentives (Mon–Sat)</button>
 <button data-tab="tickets"><span class="ico">▣</span>Service Tickets</button>
 <button data-tab="audit"><span class="ico">◈</span>Owner Monitoring</button>
 <button data-tab="food">F&amp;B Checkout</button>
@@ -112,7 +112,11 @@ function validateMenu(menu) {
       row.carsPerGallon > 0 && money(row.variancePercent) && row.variancePercent <= 100,
     row.name + ' chemical fields');
   }
-  for (const row of menu.staff) require(menuText(row.role), row.name + ' staff role');
+  for (const row of menu.staff) {
+    require(menuText(row.role), row.name + ' staff role');
+    require(row.incentiveRate === undefined || row.incentiveRate === null ||
+      (money(row.incentiveRate) && row.incentiveRate <= 100), row.name + ' personal main wash incentive rate');
+  }
   return menu;
 }
 
@@ -1016,7 +1020,8 @@ function setupCatalogEditor(form, json) {
           `<label><input type="checkbox" data-inclusion="${esc(item.id)}" ${row.includes.includes(item.id)?'checked':''}> ${esc(item.name)}</label>`).join('')+'</fieldset>';
       }
     } else if (row.role) {
-      fields.innerHTML += `<label>Role <input id="catalogRole" value="${esc(row.role)}"></label>`;
+      fields.innerHTML += `<label>Role <input id="catalogRole" value="${esc(row.role)}"></label>` +
+        `<label>Main wash incentive % for this person (blank = package rate) <input data-value="incentiveRate" type="number" min="0" max="100" step=".01" value="${row.incentiveRate ?? ''}"></label>`;
     } else {
       fields.innerHTML += [['Selling price','price'],['Unit cost','cost'],['Physical stock count','stock'],['Low stock threshold','lowStock']]
         .map(([label,key])=>number(label,key,row[key])).join('')+
@@ -1172,7 +1177,7 @@ function saturdayReport() {
   const field = type=>parts.find(part=>part.type===type).value;
   const localDay = new Date(field('year')+'-'+field('month')+'-'+field('day')+'T00:00:00Z');
   localDay.setUTCDate(localDay.getUTCDate()+(6-localDay.getUTCDay()));
-  const value = prompt('Saturday report date (YYYY-MM-DD)',localDay.toISOString().slice(0,10));
+  const value = prompt('Week ending Saturday (Monday to Saturday; Sunday rest day) — YYYY-MM-DD',localDay.toISOString().slice(0,10));
   if (!value) return;
   pinDialog('View Saturday incentives',async pin=>{
     const report = await menuRequest({action:'weeklyIncentives',saturday:value.trim(),pin});
@@ -1184,12 +1189,12 @@ function saturdayReport() {
         worker[row.kind==='Main Wash'?'main':'addon'] += row.cents;
       }
       document.getElementById('dialog').innerHTML = `<div class="modal-cover"><div class="modal">
-        <h2>Saturday Incentives</h2><p>${esc(report.start)} to ${esc(report.saturday)} · Posted payments</p>
+        <h2>Weekly Incentives (Mon–Sat)</h2><p>Monday ${esc(report.start)} to Saturday ${esc(report.saturday)} · Paid services only</p>
         ${[...workers.values()].map(worker=>`<p><strong>${esc(worker.name)} · ${php((worker.main+worker.addon)/100)}</strong><br>
         Main wash ${php(worker.main/100)} · Add-ons ${php(worker.addon/100)}</p>`).join('') || '<p>No eligible posted services.</p>'}
         <details><summary>Service details</summary>
         ${report.details.map(row=>`<p>${esc(row.date)} · ${esc(row.ticket)} · ${esc(row.plate)}<br>
-        ${esc(row.washer)} · ${esc(row.service)} · ${php(row.base)} × ${row.rate}% · ${php(row.cents/100)}</p>`).join('')}
+        ${esc(row.washer)} · ${esc(row.service)} · ${php(row.base)} × ${row.rate}%${row.share!==undefined&&row.share!==100?' × '+row.share+'% share':''} · ${php(row.cents/100)}</p>`).join('')}
         </details><button class="btn" data-action="close">Close</button></div></div>`;
     };
   });

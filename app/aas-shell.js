@@ -391,3 +391,133 @@
     initPwa();
   });
 })();
+
+/* 1.0.3: every sidebar item gets an icon so the menu lines up (display only). */
+(function () {
+  var ICONS = { finance: '₱', food: '☕', chemicals: '⚗' };
+  var BY_TEXT = [[/incentive/i, '★'], [/finance/i, '₱'], [/f&b|food/i, '☕'], [/chemical/i, '⚗']];
+  function addIcons() {
+    document.querySelectorAll('.side nav button, .side button[data-tab]').forEach(function (b) {
+      if (b.querySelector('.ico')) return;
+      var icon = ICONS[b.getAttribute('data-tab')];
+      if (!icon) {
+        var t = b.textContent || '';
+        for (var i = 0; i < BY_TEXT.length; i++) if (BY_TEXT[i][0].test(t)) { icon = BY_TEXT[i][1]; break; }
+      }
+      var s = document.createElement('span');
+      s.className = 'ico';
+      s.textContent = icon || '•';
+      b.insertBefore(s, b.firstChild);
+    });
+  }
+  function start() {
+    addIcons();
+    var side = document.querySelector('.side');
+    if (side && window.MutationObserver) new MutationObserver(addIcons).observe(side, { childList: true, subtree: true });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();
+
+/* 1.0.3: Service Order — ONE copy, for the washer / detailer (display/print only; ticket and payment logic unchanged).
+   Every washed car has one numbered order; it comes back to the cashier, who takes payment and gives the receipt.
+   Orders still OPEN in Service Tickets are cars washed but not yet paid, so the Owner can spot missing payments. */
+(function () {
+  function install() {
+    if (typeof window.showTicket !== 'function' || window.showTicket.aasServiceOrder) return;
+    var serviceOrder = function (ticket) {
+      var target = document.getElementById('dialog');
+      var vehicle = esc(ticket.draft.model || types[ticket.draft.type]);
+      var assigned = !!(ticket.work && ticket.work.staff && ticket.work.staff.length);
+      var mustAssign = !assigned && ticket.status === 'OPEN' && !!ticket.work;
+      var notes = ticket.draft.notes ? '<div class="rr"><span>Notes</span><b>' + esc(ticket.draft.notes) + '</b></div>' : '';
+      var head = function (copy) {
+        return '<img src="' + logo + '" alt="AAS logo"><h3 style="margin:8px 0">SERVICE ORDER</h3>' +
+          '<p style="font-size:12px;font-weight:900;letter-spacing:1px">' + copy + '</p><hr>' +
+          '<div class="rr"><span>Order</span><b>' + esc(ticket.ticketNo) + '</b></div>' +
+          '<div class="rr"><span>Date / Time</span><b>' + esc(humanDate(ticket.createdAt)) + '</b></div>';
+      };
+      var washer = head('WASHER / DETAILER COPY') +
+        '<div style="font-size:22px;font-weight:900;text-align:center;margin:8px 0">' + esc(ticket.draft.plate) + '</div>' +
+        '<div style="text-align:center;font-weight:700">' + vehicle + ' · ' + esc(types[ticket.draft.type] || '') + '</div><hr>' +
+        '<div style="font-weight:900;margin-bottom:4px">SERVICES TO DO</div>' +
+        ticket.items.map(function (x, i) {
+          var line = ticket.work && ticket.work.lines && ticket.work.lines[i];
+          var who = line && line.shares ? line.shares.map(function (sh) {
+            var p = (ticket.work.staff || []).find(function (st) { return st.id === sh.id; });
+            return p ? p.name : '';
+          }).filter(Boolean).join(', ') : '';
+          return '<div style="font-size:15px;font-weight:700;margin:5px 0">☐ ' + esc(x.name) +
+            (who ? '<div style="font-size:12px;font-weight:600">→ ' + esc(who) + '</div>' : '') + '</div>';
+        }).join('') +
+        notes + '<hr><div class="rr"><span>Washer / Detailer</span><b>' +
+        (assigned ? esc(ticket.work.staff.map(function (p) { return p.name; }).join(', ')) : '______________') + '</b></div>' +
+        '<div class="rr"><span>Done (time)</span><b>______________</b></div>' +
+        '<div style="font-size:12px;font-weight:900;margin-top:8px;text-align:center">PAYMENT AT THE CASHIER ONLY</div>' +
+        '<div style="font-size:11px;margin-top:4px">Do only the services listed. Washers / detailers must not accept payment. ' +
+        'Return this order to the cashier when done; the customer pays there and receives the receipt.</div>';
+      target.innerHTML = '<div class="modal-cover" role="dialog" aria-modal="true" aria-label="Service order"><div class="modal">' +
+        '<div class="receipt aas-order-copy">' + washer + '</div>' +
+        (mustAssign ? '<p style="color:#f3dda4;font-weight:700">Choose the washer / detailer first, then print. ' +
+          'Their incentive is tracked from this order.</p>' : '') +
+        '<div class="modal-actions">' +
+        (mustAssign ? '<button class="btn gold" data-assign="' + esc(ticket.id) + '">Choose washer / detailer</button>'
+                    : '<button class="btn gold" data-action="print">Print Service Order</button>') +
+        '<button class="btn" data-action="close">Close</button></div></div></div>';
+    };
+    serviceOrder.aasServiceOrder = true;
+    window.showTicket = serviceOrder;
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
+  window.addEventListener('load', install);
+})();
+
+/* 1.0.3: washers can work together on one car. In "Assign washers" the cashier picks a team from a dropdown
+   (one person, or two or more together) and it is applied to the main wash and every add-on; the boxes below
+   can still be changed per service. Incentive is split equally (custom split still needs the Owner PIN). */
+(function () {
+  function enhance(form) {
+    if (form.querySelector('#aasTeamPick')) return;
+    var boxes = form.querySelectorAll('fieldset input[type=checkbox][name^="line"]');
+    if (!boxes.length) return;
+    var people = [];
+    boxes.forEach(function (b) {
+      if (!people.some(function (p) { return p.id === b.value; })) {
+        people.push({ id: b.value, name: (b.parentElement.textContent || '').trim() });
+      }
+    });
+    var wrap = document.createElement('fieldset');
+    wrap.innerHTML = '<legend>Who will work on this car?</legend><select id="aasTeamPick" style="width:100%;padding:8px;margin:4px 0">' +
+      '<option value="">Choose…</option>' +
+      people.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + ' (solo)</option>'; }).join('') +
+      '<option value="__team">Team: two or more washers together…</option></select>' +
+      '<div id="aasTeamBoxes" hidden>' + people.map(function (p) {
+        return '<label style="display:block"><input type="checkbox" data-team="' + esc(p.id) + '"> ' + esc(p.name) + '</label>';
+      }).join('') + '<small>Ticked people share the incentive equally.</small></div>';
+    var anchor = form.querySelector('fieldset');
+    anchor.parentNode.insertBefore(wrap, anchor);
+    var pick = wrap.querySelector('#aasTeamPick');
+    var teamBoxes = wrap.querySelector('#aasTeamBoxes');
+    function apply(ids) {
+      boxes.forEach(function (b) { b.checked = ids.indexOf(b.value) !== -1; });
+      form.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    pick.addEventListener('change', function (event) {
+      event.stopPropagation();
+      teamBoxes.hidden = pick.value !== '__team';
+      if (pick.value && pick.value !== '__team') apply([pick.value]);
+    });
+    teamBoxes.addEventListener('change', function (event) {
+      event.stopPropagation();
+      apply([].map.call(teamBoxes.querySelectorAll('input:checked'), function (b) { return b.dataset.team; }));
+    });
+  }
+  function watch() {
+    var dialog = document.getElementById('dialog');
+    if (!dialog || !window.MutationObserver) return;
+    new MutationObserver(function () {
+      var h = dialog.querySelector('form.modal h2');
+      if (h && /^Assign washers/.test(h.textContent)) enhance(h.closest('form'));
+    }).observe(dialog, { childList: true, subtree: true });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
+})();
