@@ -1,7 +1,7 @@
 {
   "name": "aas-one-pos",
   "productName": "AAS ONE POS",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "AAS ONE POS — Aesthetic Auto Spa cashier terminal (Electron + PWA)",
   "author": "Aesthetic Auto Spa",
   "private": true,
