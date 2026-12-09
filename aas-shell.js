@@ -1191,3 +1191,23 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
   window.addEventListener('load', install);
 })();
+
+/* 1.0.6: Service Order screen has no payment options — payment is taken in Billing only. */
+(function () {
+  function install() {
+    if (typeof window.renderCart !== 'function' || window.renderCart.aasNoPay) return;
+    var orig = window.renderCart;
+    var wrapped = function () {
+      var html = orig.apply(this, arguments);
+      if (typeof activeTicketId !== 'undefined' && activeTicketId) return html;   // Billing → Receive Payment keeps it
+      return html
+        .replace(/<div class="ptitle">Payment[\s\S]*?(?=<div class="sepline"><\/div><button class="btn gold block")/, '')
+        .replace(/<p class="smallprint">[\s\S]*?<\/p>/, '')
+        .replace('Reset current checkout', 'Clear form');
+    };
+    wrapped.aasNoPay = true;
+    window.renderCart = wrapped;
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
+  window.addEventListener('load', install);
+})();
