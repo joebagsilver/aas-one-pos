@@ -151,7 +151,7 @@ const CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
-  "connect-src 'self' https:",
+  "connect-src 'self' https: http://localhost:4000 http://127.0.0.1:4000",
   "object-src 'none'",
   "base-uri 'none'",
   "frame-src 'none'"

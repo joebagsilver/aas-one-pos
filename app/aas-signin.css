@@ -116,3 +116,10 @@
 .aas-client{font-size:30px;font-weight:900;margin:0;text-transform:uppercase;letter-spacing:.5px}
 .aas-car{font-size:20px;font-weight:700;margin:2px 0;color:#ffd24b}
 .aas-plate{font-size:15px;margin:2px 0;opacity:.8;letter-spacing:1px}
+/* 1.0.6: receipt action bar */
+.aas-paybar{position:sticky;top:0;z-index:5;background:#111;padding:10px 0 12px;margin:-4px 0 10px;border-bottom:1px solid #333}
+.aas-paid{font-size:20px;font-weight:900;color:#9be39b;text-align:center;margin-bottom:8px}
+.aas-paybtns{display:flex;gap:10px}
+.aas-paybtns .btn{flex:1;min-height:56px;font-size:17px;font-weight:900}
+.aas-paybtns .btn.gold{flex:2}
+@media print{.aas-paybar,.aas-print-note{display:none!important}}

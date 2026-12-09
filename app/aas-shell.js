@@ -31,7 +31,7 @@
     '#aas-measure .modal{width:58mm!important;max-width:58mm!important;padding:2mm!important;border:0!important;box-shadow:none!important;max-height:none!important;overflow:visible!important}' +
     '#aas-measure .receipt{width:48mm!important;max-width:48mm!important;padding:0!important;margin:auto!important}' +
     '#aas-measure .thermal .receipt,#aas-measure.thermal .receipt{font-size:9pt}' +
-    '#aas-measure .modal-actions,#aas-measure .field{display:none!important}' +
+    '#aas-measure .modal-actions,#aas-measure .field,#aas-measure .aas-paybar,#aas-measure .aas-print-note{display:none!important}' +
     '#aas-measure .receipt .rr b{white-space:nowrap}';
 
   // Applied on paper: strict 58 mm, no margins, hide upload controls.
@@ -1054,6 +1054,139 @@
     var c = document.getElementById('content');
     if (c && window.MutationObserver) new MutationObserver(addField).observe(c, { childList: true, subtree: true });
     addField();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+  window.addEventListener('load', install);
+})();
+
+/* 1.0.6: Direct thermal printing through the local print bridge (print-bridge/server.mjs, http://localhost:4000).
+   After a payment the receipt prints automatically; "Print" on a receipt reprints it. If the bridge is not
+   running, printing falls back to the normal print dialog. */
+(function () {
+  var BRIDGE = 'http://localhost:4000';
+  var last = null;   // receipt payload currently on screen
+  var justPaid = false;
+
+  // Big bar on top of every receipt: PRINT CUSTOMER COPY + Done (the receipt can be long; buttons stay visible).
+  function topBar() {
+    var modal = document.querySelector('#dialog .modal');
+    if (!modal || !modal.querySelector('.receipt') || modal.querySelector('.aas-paybar')) return;
+    var bar = document.createElement('div');
+    bar.className = 'aas-paybar';
+    bar.innerHTML = (justPaid ? '<div class="aas-paid">✓ PAYMENT RECEIVED' + (last ? ' · ' + esc(last.plate) : '') + '</div>' : '') +
+      '<div class="aas-paybtns"><button type="button" class="btn gold" data-aas-print>🖨 PRINT CUSTOMER COPY</button>' +
+      '<button type="button" class="btn" data-action="close">Done</button></div>';
+    modal.insertBefore(bar, modal.firstChild);
+    modal.scrollTop = 0;
+  }
+
+  function bridgeUp() {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 1200);
+    return fetch(BRIDGE + '/health', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { clearTimeout(t); return !!(j && j.ok && j.connected); })
+      .catch(function () { clearTimeout(t); return false; });
+  }
+  function manila(iso) {
+    try { return new Date(iso).toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+    catch (e) { return iso; }
+  }
+  function payload(sale, food) {
+    var ticket = sale.ticketId ? (db.tickets || []).find(function (t) { return t.id === sale.ticketId; }) : null;
+    var foodTotal = food ? food.total : 0;
+    var total = Math.round((sale.total + foodTotal) * 100) / 100;
+    return {
+      ticketNo: sale.ticketNo || '', receiptNo: sale.receiptNo || '', date: manila(sale.createdAt),
+      customerName: sale.customerName || '', plate: sale.plate || '', model: sale.model || '',
+      color: ticket && window.aasCarColor ? window.aasCarColor(ticket) : '',
+      vehicleType: (typeof types !== 'undefined' && types[sale.vehicleType]) || '',
+      cashier: sale.cashier || '',
+      detailer: sale.work && sale.work.staff ? sale.work.staff.map(function (p) { return p.name; }).join(' + ') : '',
+      items: (sale.items || []).map(function (i) { return { name: i.name, amount: i.amount }; }),
+      food: food ? food.items.map(function (i) { return { name: i.name, qty: i.qty, amount: i.amount }; }) : [],
+      total: total, status: sale.voidedAt ? 'VOIDED' : 'PAID', payment: sale.payment,
+      received: sale.payment === 'Cash' && sale.tendered != null ? (food ? Number(sale.tendered) + foodTotal : sale.tendered) : null,
+      change: sale.payment === 'Cash' && sale.change != null ? sale.change : null,
+      reference: sale.reference || ''
+    };
+  }
+  function send(p) {
+    return fetch(BRIDGE + '/print-receipt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) })
+      .then(function (r) { return r.json().catch(function () { return { ok: r.ok }; }); });
+  }
+  function note(text, bad) {
+    var d = document.querySelector('#dialog .modal');
+    if (!d) return;
+    var n = d.querySelector('.aas-print-note') || d.appendChild(document.createElement('p'));
+    n.className = 'aas-print-note';
+    n.style.cssText = 'font-weight:700;margin:6px 0;color:' + (bad ? '#ff9b9b' : '#9be39b');
+    n.textContent = text;
+  }
+  function printNow(p) {
+    note('Printing…');
+    return send(p).then(function (r) {
+      note(r && r.ok ? '✓ Sent to receipt printer' : 'Printer: ' + ((r && r.error) || 'failed'), !(r && r.ok));
+      return !!(r && r.ok);
+    }).catch(function () { note('Printer bridge not reachable', true); return false; });
+  }
+
+  function install() {
+    if (typeof window.receiptModal === 'function' && !window.receiptModal.aasBridge) {
+      var rm = window.receiptModal;
+      window.receiptModal = function (s) { last = s && s.items ? payload(s) : null; return rm.apply(this, arguments); };
+      window.receiptModal.aasBridge = true;
+    }
+    if (typeof window.completeSale === 'function' && !window.completeSale.aasBridge) {
+      var pay = window.completeSale;
+      var wrapped = function () {
+        var t = typeof currentTicket === 'function' ? currentTicket() : null;
+        var started = new Date(Date.now() - 2000).toISOString();
+        var out = pay.apply(this, arguments);
+        var paid = t && db.tickets.find(function (x) { return x.id === t.id; });
+        if (paid && paid.status === 'PAID') {
+          var sale = db.sales.find(function (s) { return s.id === paid.saleId; });
+          var food = ((db.operations && db.operations.food) || []).filter(function (f) { return f.createdAt >= started; }).pop() || null;
+          if (sale) { last = payload(sale, food); justPaid = true; topBar(); }
+        }
+        return out;
+      };
+      wrapped.aasBridge = wrapped.aasSimple = wrapped.aasTab = true;
+      window.completeSale = wrapped;
+    }
+  }
+
+  // "Print" on a receipt → thermal printer when the bridge is running.
+  window.addEventListener('click', function (e) {
+    var big = e.target.closest && e.target.closest('#dialog [data-aas-print]');
+    if (big) {
+      e.preventDefault();
+      var p0 = last, fallback = document.querySelector('#dialog [data-action=print]');
+      bridgeUp().then(function (up) {
+        if (up && p0) printNow(p0);
+        else if (fallback) { fallback.dataset.aasFallback = '1'; fallback.click(); }
+        else window.print();
+      });
+      return;
+    }
+    var b = e.target.closest && e.target.closest('#dialog [data-action=print]');
+    if (!b || !last || !document.querySelector('#dialog .receipt')) return;
+    if (b.dataset.aasFallback) { delete b.dataset.aasFallback; return; }
+    e.preventDefault(); e.stopImmediatePropagation();
+    var p = last;
+    bridgeUp().then(function (up) {
+      if (up) printNow(p);
+      else { b.dataset.aasFallback = '1'; b.click(); }
+    });
+  }, true);
+
+  function start() {
+    install();
+    // Close / leave the receipt → forget it.
+    var dlg = document.getElementById('dialog');
+    if (dlg && window.MutationObserver) new MutationObserver(function () {
+      if (!dlg.querySelector('.receipt')) { last = null; justPaid = false; } else topBar();
+    }).observe(dlg, { childList: true, subtree: true });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
   window.addEventListener('load', install);
