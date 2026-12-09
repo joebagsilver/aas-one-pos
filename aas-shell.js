@@ -660,3 +660,164 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
   window.addEventListener('load', install);
 })();
+
+/* 1.0.4: Simple flow — one transaction, no printed detailer copy.
+   1. Cashier enters the order and taps "Save Service Order".
+   2. Tap the detailer(s) who will do the car (e.g. JR, JAY). New staff added in Owner Control Center
+      (role Wash or Detail) appear here automatically.
+   3. When the car is done, "Receive Payment" marks it done and records the payment in one step.
+   Incentives stay tracked per detailer (equal share when two or more work on one car). */
+(function () {
+  function roster() {
+    return ((typeof ops !== 'undefined' && ops && ops.staff) || []).filter(function (p) { return /wash|detail/i.test(p.role || ''); });
+  }
+  function names(ticket) {
+    return ticket.work && ticket.work.staff && ticket.work.staff.length
+      ? ticket.work.staff.map(function (p) { return p.name; }).join(' + ') : '';
+  }
+  function close() { document.getElementById('dialog').innerHTML = ''; }
+
+  // Detailer picker. onSaved runs after a successful save (used to continue straight to payment).
+  function pickDetailer(ticket, onSaved) {
+    if (!ticket || !ticket.work || ticket.status !== 'OPEN') return;
+    var people = roster();
+    if (!people.length) {
+      alert('No detailers yet. Owner: Owner Control Center → Add staff (role: Detailer), publish, then sync this device.');
+      return;
+    }
+    var chosen = (ticket.work.staff || []).map(function (p) { return p.id; });
+    var root = document.getElementById('dialog');
+    function draw() {
+      root.innerHTML = '<div class="modal-cover" role="dialog" aria-modal="true" aria-label="Assign detailer"><div class="modal">' +
+        '<h2>Assign Detailer</h2><p style="font-size:20px;font-weight:900;margin:4px 0 12px">' + esc(ticket.draft.plate) + '</p>' +
+        '<div class="aas-detailers">' + people.map(function (p) {
+          var on = chosen.indexOf(p.id) !== -1;
+          return '<button type="button" class="btn' + (on ? ' gold' : '') + '" data-detailer="' + esc(p.id) + '" aria-pressed="' + on + '">' +
+            (on ? '✓ ' : '') + esc(p.name) + '</button>';
+        }).join('') + '</div>' +
+        '<p class="note">Tap one, or tap two to share the car.</p>' +
+        '<div class="modal-actions"><button type="button" class="btn gold" id="aasSaveDetailer"' + (chosen.length ? '' : ' disabled') + '>' +
+        (onSaved ? 'Save & Receive Payment' : 'Save') + '</button>' +
+        '<button type="button" class="btn" id="aasCancelDetailer">Cancel</button></div></div></div>';
+      root.querySelectorAll('[data-detailer]').forEach(function (b) {
+        b.onclick = function () {
+          var id = b.getAttribute('data-detailer'), i = chosen.indexOf(id);
+          if (i === -1) chosen.push(id); else chosen.splice(i, 1);
+          draw();
+        };
+      });
+      root.querySelector('#aasCancelDetailer').onclick = close;
+      root.querySelector('#aasSaveDetailer').onclick = function () {
+        if (!chosen.length) return;
+        var team = people.filter(function (p) { return chosen.indexOf(p.id) !== -1; });
+        var shares = team.map(function (p, j) {
+          return { id: p.id, bps: Math.round((j + 1) * 10000 / team.length) - Math.round(j * 10000 / team.length) };
+        });
+        var lines = ticket.items.map(function (item) { return { id: item.id, shares: shares.map(function (s) { return { id: s.id, bps: s.bps }; }) }; });
+        var work = Object.assign({}, ticket.work, { staff: team, lines: lines });
+        delete work.splitProof;
+        if (!saveWork(ticket, { work: work }, 'WASHERS_ASSIGNED')) return;
+        close();
+        if (onSaved) onSaved();
+      };
+    }
+    draw();
+  }
+
+  function install() {
+    if (typeof window.completeSale !== 'function' || window.completeSale.aasSimple) return;
+    window.openAssignment = function (ticket) { pickDetailer(ticket); };
+
+    // On-screen order only; nothing to print for the detailer.
+    window.showTicket = function (ticket) {
+      var open = ticket.status === 'OPEN';
+      document.getElementById('dialog').innerHTML = '<div class="modal-cover" role="dialog" aria-modal="true" aria-label="Service order"><div class="modal">' +
+        '<h2>Service Order</h2><p style="font-size:20px;font-weight:900;margin:4px 0">' + esc(ticket.draft.plate) + '</p>' +
+        '<p>' + esc(ticket.draft.customerName) + ' · ' + esc(ticket.draft.model || types[ticket.draft.type] || '') + '</p>' +
+        '<div class="ticket-items">' + orderSummary(ticket) + '</div>' +
+        '<p><strong>Detailer:</strong> ' + esc(names(ticket) || 'not assigned') + '</p>' +
+        '<div class="modal-actions">' + (open ? '<button class="btn" data-assign="' + esc(ticket.id) + '">Change detailer</button>' : '') +
+        '<button class="btn" data-action="close">Close</button></div></div></div>';
+    };
+    window.showTicket.aasServiceOrder = true;
+
+    // Service Tickets list: detailer name + change; no separate "Mark Service Done" step.
+    window.workControls = function (ticket) {
+      if (!ticket.work) return '';
+      var who = names(ticket);
+      return '<p><strong>Detailer:</strong> ' + esc(who || 'not assigned') + '</p>' +
+        (ticket.status === 'OPEN' ? '<div class="buttons"><button class="btn" data-assign="' + esc(ticket.id) + '">' +
+          (who ? 'Change detailer' : 'Assign detailer') + '</button></div>' : '');
+    };
+
+    // Receive Payment = service done + payment, one step.
+    var inner = window.completeSale;
+    var wrapped = function () {
+      var self = this, args = arguments;
+      var ticket = typeof currentTicket === 'function' ? currentTicket() : null;
+      if (!ticket || ticket.status !== 'OPEN' || !ticket.work) return inner.apply(self, args);
+      if (!ticket.work.staff || !ticket.work.staff.length) {
+        pickDetailer(ticket, function () { wrapped.apply(self, args); });
+        return;
+      }
+      if (!ticket.doneAt && !saveWork(ticket, { doneAt: new Date().toISOString() }, 'SERVICE_DONE')) return;
+      return inner.apply(self, args);
+    };
+    wrapped.aasSimple = true;
+    wrapped.aasTab = true;
+    window.completeSale = wrapped;
+  }
+
+  // Wording + remove the extra instruction blocks.
+  function tidy() {
+    var c = document.getElementById('content');
+    if (!c) return;
+    c.querySelectorAll('.security-note').forEach(function (n) {
+      if (/^Step 1: cashier saves/.test(n.textContent)) n.remove();
+    });
+    c.querySelectorAll('section.panel').forEach(function (p) {
+      var t = p.querySelector('.ptitle');
+      if (t && /^Cashier \/ Service Intake/.test(t.textContent)) p.remove();
+    });
+    c.querySelectorAll('button').forEach(function (b) {
+      var t = b.textContent.trim();
+      if (t === '1. Create Service Ticket (Before Wash)') b.textContent = 'Save Service Order';
+      else if (t === 'Show customer service ticket' || t === 'Service Ticket') b.textContent = 'View order';
+      else if (t === '+ New Service Ticket') b.textContent = '+ New Service Order';
+      else if (t === '✓ Complete Sale & Receipt' && typeof activeTicketId !== 'undefined' && activeTicketId) b.textContent = '✓ Done — Receive Payment';
+    });
+  }
+
+  function start() {
+    install();
+    var c = document.getElementById('content');
+    if (c && window.MutationObserver) new MutationObserver(tidy).observe(c, { childList: true, subtree: true });
+    tidy();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+  window.addEventListener('load', install);
+})();
+
+/* 1.0.4: customer receipt footer. Detailer names never print; who washed stays internal (incentive tracking). */
+(function () {
+  function footer() {
+    var d = document.getElementById('dialog');
+    if (!d) return;
+    d.querySelectorAll('.receipt').forEach(function (r) {
+      r.querySelectorAll('.rr').forEach(function (row) {
+        if (/washer|detailer/i.test((row.querySelector('span') || {}).textContent || '')) row.remove();
+      });
+      if (r.querySelector('.aas-thanks')) return;
+      var f = document.createElement('div');
+      f.className = 'aas-thanks';
+      f.style.cssText = 'text-align:center;margin-top:8px;font-size:11px;line-height:1.4';
+      f.innerHTML = 'Thank you for choosing AESTHETIC AUTO SPA.<br>See you for your next Premium Wash!<br><b>#AASPremiumWash</b>';
+      r.appendChild(f);
+    });
+  }
+  function start() {
+    var d = document.getElementById('dialog');
+    if (d && window.MutationObserver) new MutationObserver(footer).observe(d, { childList: true, subtree: true });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();

@@ -100,3 +100,7 @@
   .side .sidenote { position: static; margin-top: auto; padding-top: 16px; }
 }
 
+
+/* 1.0.4: big detailer buttons */
+.aas-detailers{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}
+.aas-detailers .btn{flex:1 1 40%;min-height:64px;font-size:20px;font-weight:900}
