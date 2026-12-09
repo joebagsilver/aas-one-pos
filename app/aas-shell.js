@@ -757,7 +757,7 @@
       var ticket = typeof currentTicket === 'function' ? currentTicket() : null;
       if (!ticket || ticket.status !== 'OPEN' || !ticket.work) return inner.apply(self, args);
       if (!ticket.work.staff || !ticket.work.staff.length) {
-        pickDetailer(ticket, function () { wrapped.apply(self, args); });
+        pickDetailer(ticket, function () { window.completeSale.apply(self, args); });
         return;
       }
       if (!ticket.doneAt && !saveWork(ticket, { doneAt: new Date().toISOString() }, 'SERVICE_DONE')) return;
@@ -820,4 +820,241 @@
     if (d && window.MutationObserver) new MutationObserver(footer).observe(d, { childList: true, subtree: true });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();
+
+/* 1.0.5: Dashboard for Owner, Cashier and CFO — two big buttons:
+     SERVICE ORDER  → new car / new client (wash, detailing, add-ons)
+     BILLING        → cars waiting for payment; Receive Payment from here
+   "Service Ticket" is now called "Service Order" everywhere. CFO can also take orders and payments
+   (needs the matching Code.gs update: cashierAccess allows 'cfo'). */
+(function () {
+  var signedIn = false;
+
+  function canOperate() { return !!(access && ['owner', 'cashier', 'cfo'].indexOf(access.role) !== -1); }
+
+  function openOrders() { return (db.tickets || []).filter(function (t) { return t.status === 'OPEN'; }); }
+
+  function dashboard() {
+    var open = openOrders().length;
+    document.getElementById('content').innerHTML =
+      '<h1 style="margin-bottom:4px">Hello, ' + esc(access.name || '') + '</h1>' +
+      '<p class="note" style="margin-top:0">' + esc(access.role === 'cfo' ? 'CFO' : access.role === 'owner' ? 'Owner' : 'Cashier') + ' · What do you need?</p>' +
+      '<div class="aas-dash">' +
+      '<button type="button" class="aas-big gold" data-aas-go="order"><span class="aas-big-ico">✦</span>SERVICE ORDER<small>New client · wash, detailing, add-ons</small></button>' +
+      '<button type="button" class="aas-big" data-aas-go="billing"><span class="aas-big-ico">₱</span>BILLING<small>Receive payment' +
+      (open ? ' · <b>' + open + ' car' + (open > 1 ? 's' : '') + ' waiting</b>' : '') + '</small></button></div>';
+  }
+
+  // Client name big first, then brand / model + color, then plate.
+  function carHead(t) {
+    var color = window.aasCarColor ? window.aasCarColor(t) : '';
+    var car = [t.draft.model || types[t.draft.type] || '', color].filter(Boolean).join(' · ');
+    return '<h3 class="aas-client">' + esc(t.draft.customerName) + '</h3>' +
+      '<p class="aas-car">' + esc(car) + '</p>' +
+      '<p class="aas-plate">' + esc(t.draft.plate) + '</p>';
+  }
+
+  function billing() {
+    var open = openOrders().sort(function (a, b) { return a.createdAt.localeCompare(b.createdAt); });
+    var today = typeof manilaDay === 'function' ? manilaDay() : '';
+    var paid = (db.tickets || []).filter(function (t) { return t.status === 'PAID' && (!today || localDate(t.createdAt) === today); })
+      .sort(function (a, b) { return b.createdAt.localeCompare(a.createdAt); });
+    var who = function (t) { return t.work && t.work.staff && t.work.staff.length ? t.work.staff.map(function (p) { return p.name; }).join(' + ') : ''; };
+    return '<h1>Billing</h1><p class="note">Cars waiting for payment. Tap <b>Receive Payment</b> when the car is done.</p>' +
+      '<div class="buttons" style="margin:8px 0 14px"><button class="btn gold" data-aas-go="order">+ New Service Order</button></div>' +
+      (open.length ? open.map(function (t) {
+        return '<div class="ticket-panel"><div class="ticket-row"><div>' + carHead(t) +
+          '<p>' + esc(t.items.map(function (x) { return x.name; }).join(' + ')) + '</p>' +
+          '<p><strong>Detailer:</strong> ' + esc(who(t) || 'not assigned') + ' · ' + esc(humanDate(t.createdAt)) + '</p></div>' +
+          '<div><strong style="font-size:24px;color:#ffd24b">' + php(t.amount) + '</strong></div></div>' +
+          '<div class="buttons"><button class="btn gold" data-action="payTicket" data-id="' + esc(t.id) + '">Receive Payment</button>' +
+          '<button class="btn" data-assign="' + esc(t.id) + '">' + (who(t) ? 'Change detailer' : 'Assign detailer') + '</button>' +
+          (access && access.role === 'owner' ? '<button class="btn warn" data-action="cancelTicket" data-id="' + esc(t.id) + '">Cancel order</button>' : '') +
+          '</div></div>';
+      }).join('') : '<div class="empty">No cars waiting for payment.</div>') +
+      (paid.length ? '<details style="margin-top:16px"><summary>Paid today (' + paid.length + ')</summary>' + paid.map(function (t) {
+        return '<div class="ticket-panel"><div class="ticket-row"><div>' + carHead(t) +
+          '<p><span class="status-label paid">PAID</span> ' + php(t.amount) + '</p></div>' +
+          '<div class="buttons"><button class="btn" data-action="ticketReceipt" data-id="' + esc(t.id) + '">Receipt</button></div></div></div>';
+      }).join('') + '</details>' : '');
+  }
+
+  function install() {
+    if (window.render && window.render.aasDash) return;
+
+    // CFO may operate the cashier device too.
+    window.ensureCashier = function () {
+      if (canOperate() && pairing && pairing.endpoint === accessEndpoint && menu) return true;
+      alert('Pair this device in Settings before recording live transactions.');
+      return false;
+    };
+    window.showTickets = billing;
+
+    // Orders are final once saved. Only the Owner can cancel one.
+    window.cancelTicket = function (id) {
+      if (!access || access.role !== 'owner') { alert('Only the Owner can cancel a service order.'); return; }
+      var t = db.tickets.find(function (x) { return x.id === id; });
+      if (!t || t.status !== 'OPEN') return;
+      var reason = prompt('Reason for cancelling ' + t.draft.plate + ' (' + t.draft.customerName + '):');
+      if (reason === null) return;
+      if (reason.trim().length < 5) { alert('Enter a reason of at least 5 characters.'); return; }
+      if (!confirm('Cancel the service order for ' + t.draft.plate + '? This cannot be undone.')) return;
+      t.status = 'CANCELLED'; t.cancellationReason = reason.trim(); t.cancelledAt = new Date().toISOString();
+      trace('CANCELLED_REVIEW', t, 'Owner: ' + reason.trim());
+      persist();
+      if (activeTicketId === id) activeTicketId = null;
+      render();
+    };
+    var origLoadFinance = window.loadFinance;
+    if (origLoadFinance) window.loadFinance = function () {
+      if (!document.getElementById('financeResults')) return Promise.resolve();
+      return origLoadFinance.apply(this, arguments);
+    };
+
+    var r = function () {
+      var owner = access && access.role === 'owner';
+      var cfo = access && access.role === 'cfo';
+      if (access && !signedIn) {
+        signedIn = true;
+        if (tab === 'checkout') tab = 'home';
+        if (cfo && pairing && pairing.endpoint === accessEndpoint && typeof syncMenu === 'function') {
+          Promise.resolve(syncMenu()).then(function () { if (typeof drainQueue === 'function') drainQueue(); }).catch(function () {});
+        }
+      }
+      if (!access) signedIn = false;
+      var side = document.querySelector('.side');
+      side.style.display = canOperate() ? '' : 'none';
+      side.querySelectorAll('[data-tab=settings],[data-tab=audit],[data-tab=reports],[data-tab=finance],[data-action=weeklyIncentives]').forEach(function (b) {
+        b.style.display = owner || (cfo && b.getAttribute('data-tab') === 'finance') ? '' : 'none';
+      });
+      document.querySelector('[data-connection]').style.display = owner ? '' : 'none';
+      document.getElementById('queueStatus').hidden = !canOperate();
+      document.getElementById('menuStatus').hidden = !canOperate();
+      document.getElementById('staffSignOut').hidden = !access;
+      document.getElementById('staffAccounts').hidden = !owner;
+      document.querySelectorAll('.side [data-tab]').forEach(function (n) { n.classList.toggle('active', n.dataset.tab === tab); });
+      if (!access) { signInScreen(); return; }
+      if (tab === 'finance') { financeScreen(); return; }
+      if (tab === 'home') { dashboard(); return; }
+      accessRender();
+    };
+    r.aasDash = true;
+    window.render = r;
+
+    // After a payment, go back to the Dashboard (receipt stays on screen).
+    var pay = window.completeSale;
+    var afterPay = function () {
+      var t = typeof currentTicket === 'function' ? currentTicket() : null;
+      var out = pay.apply(this, arguments);
+      if (t && t.status === 'PAID') { tab = 'home'; render(); }
+      return out;
+    };
+    afterPay.aasSimple = afterPay.aasTab = true;
+    window.completeSale = afterPay;
+
+    // Sidebar: Dashboard on top; "New Checkout" → Service Order; "Service Tickets" → Billing.
+    var nav = document.getElementById('nav');
+    if (nav && !nav.querySelector('[data-tab=home]')) {
+      var home = document.createElement('button');
+      home.setAttribute('data-tab', 'home');
+      home.innerHTML = '<span class="ico">⌂</span>Dashboard';
+      nav.insertBefore(home, nav.firstChild);
+      var co = nav.querySelector('[data-tab=checkout]');
+      if (co) co.innerHTML = '<span class="ico">✦</span>Service Order';
+      var tk = nav.querySelector('[data-tab=tickets]');
+      if (tk) { tk.innerHTML = '<span class="ico">₱</span>Billing'; nav.insertBefore(tk, co ? co.nextSibling : null); }
+    }
+    document.getElementById('staffSignOut').addEventListener('click', function () { tab = 'home'; signedIn = false; });
+  }
+
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-aas-go]');
+    if (!b) return;
+    if (b.getAttribute('data-aas-go') === 'order') {
+      if (typeof activeTicketId !== 'undefined' && activeTicketId) resetCart();
+      setTab('checkout');
+    } else setTab('tickets');
+  });
+
+  // "Service Ticket" → "Service Order" in all wording.
+  function words(root) {
+    if (!root) return;
+    var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    var n;
+    while ((n = w.nextNode())) {
+      if (/[Ss]ervice [Tt]icket|\b[Tt]icket\b|^New Checkout$/.test(n.nodeValue)) {
+        n.nodeValue = n.nodeValue.replace(/SERVICE TICKET/g, 'SERVICE ORDER').replace(/[Ss]ervice ticket/g, function (m) { return m[0] + 'ervice order'; })
+          .replace(/Service Ticket/g, 'Service Order').replace(/\bLeave payment \/ new ticket\b/, 'New service order')
+          .replace(/Back to all tickets/, 'Back to Billing').replace(/Checked-in ticket/, 'Service order')
+          .replace(/^Ticket$/, 'Order').replace(/^New Checkout$/, 'Service Order');
+      }
+    }
+  }
+  function start() {
+    install();
+    ['content', 'dialog'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el && window.MutationObserver) new MutationObserver(function () { words(el); }).observe(el, { childList: true, subtree: true, characterData: false });
+    });
+    if (typeof tab !== 'undefined' && tab === 'checkout' && !access) tab = 'home';
+    render();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();
+
+/* 1.0.5: Car color. Asked on the Service Order next to make / model, remembered per plate on this device,
+   and shown in Billing. Stored with the order on the device only (not sent to the Google Sheet). */
+(function () {
+  var KEY = 'aas_vehicle_colors_v1';
+  function colors() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } }
+  function plateKey(p) { return String(p || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+  window.aasCarColor = function (ticket) {
+    return (ticket && ticket.draft && ticket.draft.color) || colors()[plateKey(ticket && ticket.draft && ticket.draft.plate)] || '';
+  };
+
+  function addField() {
+    var model = document.getElementById('model');
+    if (!model || document.getElementById('aasColor')) return;
+    if (typeof cart === 'undefined') return;
+    if (!cart.color) cart.color = colors()[plateKey(cart.plate)] || '';
+    var f = document.createElement('div');
+    f.className = 'field';
+    f.innerHTML = '<label for="aasColor">Car color</label><input id="aasColor" placeholder="White" maxlength="40" list="aasColorList">' +
+      '<datalist id="aasColorList">' + ['White', 'Black', 'Silver', 'Gray', 'Red', 'Blue', 'Pearl White', 'Brown', 'Beige', 'Green', 'Orange', 'Yellow', 'Maroon']
+        .map(function (c) { return '<option value="' + c + '">'; }).join('') + '</datalist>';
+    var input = f.querySelector('input');
+    input.value = cart.color || '';
+    input.addEventListener('input', function () { cart.color = input.value; });
+    model.closest('.field').insertAdjacentElement('afterend', f);
+  }
+
+  function install() {
+    if (typeof window.createTicket !== 'function' || window.createTicket.aasColor) return;
+    var orig = window.createTicket;
+    var wrapped = function () {
+      var color = (typeof cart !== 'undefined' && cart.color ? String(cart.color) : '').trim();
+      var before = db.tickets.length;
+      var out = orig.apply(this, arguments);
+      if (color && db.tickets.length > before) {
+        var t = db.tickets[db.tickets.length - 1];
+        t.draft.color = color;
+        cart.color = color;
+        persist();
+        var all = colors(); all[plateKey(t.draft.plate)] = color;
+        try { localStorage.setItem(KEY, JSON.stringify(all)); } catch (e) {}
+      }
+      return out;
+    };
+    wrapped.aasColor = true;
+    window.createTicket = wrapped;
+  }
+
+  function start() {
+    install();
+    var c = document.getElementById('content');
+    if (c && window.MutationObserver) new MutationObserver(addField).observe(c, { childList: true, subtree: true });
+    addField();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+  window.addEventListener('load', install);
 })();

@@ -104,3 +104,15 @@
 /* 1.0.4: big detailer buttons */
 .aas-detailers{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}
 .aas-detailers .btn{flex:1 1 40%;min-height:64px;font-size:20px;font-weight:900}
+
+/* 1.0.5: dashboard big buttons */
+.aas-dash{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px;margin-top:18px}
+.aas-big{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:240px;border-radius:18px;
+  border:2px solid #d4af37;background:#16161a;color:#fff;font-size:34px;font-weight:900;letter-spacing:2px;cursor:pointer}
+.aas-big.gold{background:linear-gradient(135deg,#f3d27a,#c9a13b);color:#111;border-color:#f3d27a}
+.aas-big small{font-size:15px;font-weight:600;letter-spacing:0;opacity:.85}
+.aas-big .aas-big-ico{font-size:48px;line-height:1}
+.aas-big:active{transform:scale(.98)}
+.aas-client{font-size:30px;font-weight:900;margin:0;text-transform:uppercase;letter-spacing:.5px}
+.aas-car{font-size:20px;font-weight:700;margin:2px 0;color:#ffd24b}
+.aas-plate{font-size:15px;margin:2px 0;opacity:.8;letter-spacing:1px}

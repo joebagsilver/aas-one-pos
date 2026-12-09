@@ -412,7 +412,7 @@ async function menuRequest(body, endpoint = accessEndpoint || pairing?.endpoint)
 }
 
 async function syncMenu() {
-  if (syncing || !access || access.role==='cfo') return;
+  if (syncing || !access) return;
   syncing = true;
   try {
     const {menu:next} = await menuRequest();
@@ -644,7 +644,7 @@ function updateQueueStatus() {
 }
 
 async function drainQueue() {
-  if (!access || access.role==='cfo' || !pairing || pairing.endpoint!==accessEndpoint || !navigator.onLine || sending || Date.now() < retryAt) return;
+  if (!access || !pairing || pairing.endpoint!==accessEndpoint || !navigator.onLine || sending || Date.now() < retryAt) return;
   sending = true;
   try {
     let batch;
@@ -682,7 +682,7 @@ async function drainQueue() {
 }
 
 async function updateOperations() {
-  if (!access || access.role==='cfo' || !pairing || pairing.endpoint!==accessEndpoint) return;
+  if (!access || !pairing || pairing.endpoint!==accessEndpoint) return;
   try {
     const response = await menuRequest({action:'opsMenu',...deviceFields()});
     if (response.ops.version === menu?.version) {
