@@ -192,3 +192,24 @@ def test_compat_hashes():
     from aas import auth
     # Utilities.base64EncodeWebSafe(SHA-256("abc"))
     assert auth.digest_text("abc") == "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0="
+
+
+def test_hilux_cannot_post_as_sedan(env):
+    result = push(env, ("service", sale(model="Toyota Hilux")))
+    assert result["results"][0]["status"].startswith("REVIEW: Vehicle model")
+
+
+def test_owner_vehicle_catalog_publishes_and_guards_checkout(env):
+    menu = env.call(action="ownerMenu", pin=PIN)["menu"]
+    menu["vehicleModels"] = {"Toyota Hilux Conquest": "sedan-typo"}
+    assert "vehicle model classifications" in env.call(
+        action="menuEdit", pin=PIN, version=1, menu=menu)["error"]
+    menu["vehicleModels"] = {"Toyota Vios E": "sedan"}
+    assert env.call(action="menuEdit", pin=PIN, version=1, menu=menu)["ok"]
+    public = env.client.get("/exec?action=menu").json()["menu"]
+    assert public["vehicleModels"] == {"Toyota Vios E": "sedan"}
+    known = sale(menuVersion=2, model="Toyota Vios E")
+    unknown = sale(menuVersion=2, model="Unlisted vehicle")
+    results = push(env, ("service", known), ("service", unknown))["results"]
+    assert results[0]["status"] == "POSTED"
+    assert results[1]["status"].startswith("REVIEW: Vehicle model")

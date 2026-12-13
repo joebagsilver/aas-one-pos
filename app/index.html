@@ -159,7 +159,18 @@ let types={}, packages=[], addons=[];
 function blank(){return{version:1,customers:[],vehicles:[],sales:[],tickets:[],audit:[]}}
 function load(){try{let x=JSON.parse(localStorage.getItem(KEY));if(x&&Array.isArray(x.customers)&&Array.isArray(x.vehicles)&&Array.isArray(x.sales))return{...blank(),...x};}catch(e){console.warn(e)}return blank()}
 let db=load();let tab='checkout';let showReceipt=null;let customerFilter='';let transactionFilter='';let reportDate=localDate(new Date());let customerExpanded=null;
-let cart={customerId:null,customerName:'',phone:'',vehicleId:null,plate:'',model:'',type:'sedan',packageId:'daily',addons:{},payment:'Cash',tendered:'',reference:'',notes:''};
+const vehicleCatalog = {"Motorcycle":"motorcycle","Toyota Hilux": "suv", "Toyota Fortuner": "suv", "Toyota Vios": "sedan", "Toyota Corolla Altis": "sedan", "Toyota Wigo": "sedan", "Toyota Innova": "mpv", "Toyota Avanza": "mpv", "Toyota Veloz": "mpv", "Toyota Hiace": "van", "Honda Civic": "sedan", "Honda City": "sedan", "Honda Brio": "sedan", "Honda BR-V": "mpv", "Isuzu D-Max": "suv", "Isuzu mu-X": "suv", "Nissan Navara": "suv", "Nissan Urvan": "van", "Mitsubishi Strada": "suv", "Mitsubishi Triton": "suv", "Mitsubishi Montero Sport": "suv", "Mitsubishi Xpander": "mpv", "Ford Ranger": "suv", "Ford Everest": "suv"};
+function vehicleModelKey(model) {
+  return String(model ?? '').toLowerCase().replace(/[^a-z0-9]/g,'');
+}
+function allVehicleModels() {
+  return {...vehicleCatalog,...menu?.vehicleModels};
+}
+function classForModel(model) {
+  const key = vehicleModelKey(model);
+  return Object.entries(allVehicleModels()).reverse().find(([name])=>vehicleModelKey(name)===key)?.[1] ?? '';
+}
+let cart={customerId:null,customerName:'',phone:'',vehicleId:null,plate:'',model:'',type:'',packageId:'daily',addons:{},payment:'Cash',tendered:'',reference:'',notes:''};
 function uid(){return globalThis.crypto?.randomUUID?.()||('id'+Date.now()+'_'+Math.random().toString(36).slice(2))}
 function persist(){try{localStorage.setItem(KEY,JSON.stringify(db));return true}catch(e){alert('Unable to save: browser storage is full or unavailable. Export a backup first.');return false}}
 function esc(x){return String(x??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))}
@@ -200,8 +211,8 @@ return head('New Checkout','Pick customer and vehicle → tap wash and add-ons �
 </section>
 <section class="panel"><div class="ptitle">2. Vehicle details <span>CONNECTED TO THIS VISIT</span></div><div class="formgrid">
 <div class="field"><label for="plate">Plate number *</label><input id="plate" autocomplete="off" placeholder="ABC 1234" value="${esc(cart.plate)}"><div class="suggest" id="vehicleSuggestions"></div></div>
-<div class="field"><label for="model">Vehicle make / model</label><input id="model" placeholder="Toyota Fortuner" value="${esc(cart.model)}"></div>
-<div class="field wide"><label for="type">Vehicle classification *</label><select id="type">${Object.entries(types).map(([k,v])=>`<option value="${esc(k)}" ${cart.type===k?'selected':''}>${esc(v)}</option>`).join('')}</select></div>
+<div class="field"><label for="model">Combined make and model *</label><input id="model" list="vehicleModels" placeholder="Toyota Hilux" value="${esc(cart.model)}"><datalist id="vehicleModels">${Object.keys(allVehicleModels()).map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist></div>
+<div class="field wide"><label for="type">Pricing class</label><output id="type" aria-live="polite">${esc(types[classForModel(cart.model)] || 'Select a listed make and model')}</output></div>
 </div>${recent.length?`<div class="note">Vehicles previously brought by this client:</div><div class="choices">${recent.map(s=>`<button class="chip" data-action="pickvehicle" data-id="${esc(s.vehicleId)}">🚗 ${esc(s.plate)} · ${esc(s.model||types[s.vehicleType])}</button>`).join('')}</div>`:'<p class="note">This can be any vehicle the customer brings, including a family or company car. The sale links to this customer without changing vehicle ownership.</p>'}</section>
 <section class="panel"><div class="ptitle">3. Select main wash <span>CHOOSE ONE</span></div><div class="services">${packages.map(p=>{let amount=price(p,cart.type),disabled=amount==null;return `<button class="service ${cart.packageId===p.id?'on':''} ${disabled?'disabled':''}" data-action="package" data-id="${p.id}" ${disabled?'disabled':''} aria-pressed="${cart.packageId===p.id}"><strong>${esc(p.name)} ${cart.packageId===p.id?'✓':''}</strong><small>${esc(p.desc)}</small><span class="cost">${disabled?'Unavailable':php(amount)}</span>${!disabled && p.regularPrice!=null?`<span class="tag">Regular price ${php(p.regularPrice)}</span>`:''}</button>`}).join('')}</div></section>
 <section class="panel"><div class="ptitle">4. Add-on services <span>OPTIONAL</span></div><p class="note">Starting prices can be adjusted where the Owner has configured a range.</p>${[...new Set(addons.map(a=>a.group))].map(group=>`<div class="group-name">${esc(group)}</div><div class="services">${addons.filter(a=>a.group===group).map(a=>{let isIncluded=included().includes(a.id),selected=cart.addons[a.id]!==undefined&&!isIncluded,aprice=selected?cart.addons[a.id]:price(a,cart.type);return `<button class="addon ${selected?'on':''} ${isIncluded?'included':''}" data-action="addon" data-id="${a.id}" ${isIncluded||aprice==null?'disabled':''} aria-pressed="${selected}"><strong>${esc(a.name)} ${selected?'✓':''}</strong><small>${isIncluded?'Already included in selected package':a.starts?'Starting price':(aprice==null?'Price not listed for this vehicle':'Menu price')}</small><span class="cost">${isIncluded?'INCLUDED':aprice==null?'Unavailable':`${a.starts?'From ':''}${php(aprice)}`}</span></button>`}).join('')}</div>`).join('')}</section>
@@ -213,7 +224,7 @@ function setCartBody(){let root=document.getElementById('cartBody');if(root)root
 function customerSuggestions(){const place=document.getElementById('customerSuggestions');if(!place)return;const query=norm(cart.customerName);if(!query){place.innerHTML='';return}const matches=db.customers.filter(c=>norm(c.name).includes(query)||(c.phone&&String(c.phone).includes(query))).slice(0,5);place.innerHTML=cart.customerId?'':matches.map(c=>`<button data-action="pickcustomer" data-id="${esc(c.id)}">👤 ${esc(c.name)} ${c.phone?'· '+esc(c.phone):''}</button>`).join('')}
 function vehicleSuggestions(){const place=document.getElementById('vehicleSuggestions');if(!place)return;let q=normPlate(cart.plate);if(!q){place.innerHTML='';return}let matches=db.vehicles.filter(v=>normPlate(v.plate).includes(q)).slice(0,5);place.innerHTML=cart.vehicleId?'':matches.map(v=>`<button data-action="pickvehicle" data-id="${esc(v.id)}">🚗 ${esc(v.plate)} · ${esc(v.model||types[v.type])}</button>`).join('')}
 function pickCustomer(id){const c=db.customers.find(c=>c.id===id);if(!c)return;cart.customerId=c.id;cart.customerName=c.name;cart.phone=c.phone||'';render()}
-function pickVehicle(id){let v=db.vehicles.find(x=>x.id===id);if(!v)return;cart.vehicleId=v.id;cart.plate=v.plate;cart.model=v.model||'';cart.type=v.type||'sedan';if(price(pkg(cart.packageId),cart.type)==null)cart.packageId='daily';cart.addons={};render()}
+function pickVehicle(id){let v=db.vehicles.find(x=>x.id===id);if(!v)return;cart.vehicleId=v.id;cart.plate=v.plate;cart.model=v.model||'';cart.type=classForModel(cart.model);if(price(pkg(cart.packageId),cart.type)==null)cart.packageId='daily';cart.addons={};render()}
 function setPackage(id){if(price(pkg(id),cart.type)==null)return;cart.packageId=id;cart.addons=Object.fromEntries(Object.entries(cart.addons).filter(([k])=>!included().includes(k)));render()}
 function toggleAddon(id){
   const entry=addon(id), base=price(entry,cart.type);
@@ -234,14 +245,14 @@ let plate=cart.plate.toUpperCase().trim(),vehicle=cart.vehicleId?db.vehicles.fin
 if(!vehicle){vehicle={id:uid(),plate,model:cart.model.trim(),type:cart.type,createdAt:new Date().toISOString()};db.vehicles.push(vehicle)}else{if(cart.model.trim())vehicle.model=cart.model.trim();vehicle.type=cart.type}
 const ticket=currentTicket();
 const saleId=uid();
-const rec={id:saleId,queued:true,menuVersion:ticket.menuVersion,ticketId:ticket.id,ticketNo:ticket.ticketNo,cashier:actingStaff,receiptNo:makeReceiptNo('SER',saleId),createdAt:new Date().toISOString(),customerId:customer.id,vehicleId:vehicle.id,customerName:customer.name,phone:customer.phone||'',plate:vehicle.plate,model:vehicle.model,vehicleType:cart.type,items:items(),total:t,payment:cart.payment,tendered:cart.payment==='Cash'?tender:null,change:cart.payment==='Cash'?Number((tender-t).toFixed(2)):null,reference:cart.payment==='Cash'?'':cart.reference.trim(),notes:cart.notes.trim(),work:ticket.work ? {...ticket.work,doneAt:ticket.doneAt} : undefined};db.sales.push(rec);
+const rec={id:saleId,queued:true,menuVersion:ticket.menuVersion,ticketId:ticket.id,ticketNo:ticket.ticketNo,cashier:actingStaff,receiptNo:makeReceiptNo('SER',saleId),createdAt:new Date().toISOString(),customerId:customer.id,vehicleId:vehicle.id,customerName:customer.name,phone:customer.phone||'',plate:vehicle.plate,model:ticket.draft.model,vehicleType:ticket.draft.type,items:items(),total:t,payment:cart.payment,tendered:cart.payment==='Cash'?tender:null,change:cart.payment==='Cash'?Number((tender-t).toFixed(2)):null,reference:cart.payment==='Cash'?'':cart.reference.trim(),notes:cart.notes.trim(),work:ticket.work ? {...ticket.work,doneAt:ticket.doneAt} : undefined};db.sales.push(rec);
 ticket.status='PAID';ticket.paidAt=rec.createdAt;ticket.saleId=rec.id;
 trace('PAYMENT_RECORDED',ticket,rec.receiptNo);
 if(!persist()){
   db=previousDb;
   return;
 }updateQueueStatus();drainQueue();
-showReceipt=rec.id;cart={customerId:null,customerName:'',phone:'',vehicleId:null,plate:'',model:'',type:'sedan',packageId:'daily',addons:{},payment:'Cash',tendered:'',reference:'',notes:''};render();receiptModal(rec)}
+showReceipt=rec.id;cart={customerId:null,customerName:'',phone:'',vehicleId:null,plate:'',model:'',type:'',packageId:'daily',addons:{},payment:'Cash',tendered:'',reference:'',notes:''};render();receiptModal(rec)}
 function receiptModal(s){let c=document.getElementById('dialog');c.innerHTML=`<div class="modal-cover" role="dialog" aria-modal="true" aria-label="Transaction receipt"><div class="modal"><div class="receipt"><img src="${logo}" alt="AAS logo"><div style="font-weight:900;letter-spacing:1px">AESTHETIC AUTO SPA</div><div style="font-size:11px">TRANSACTION RECORD — DEMO</div><hr><div class="rr"><span>Transaction</span><b>${esc(s.receiptNo)}</b></div><div class="rr"><span>Date</span><b>${esc(humanDate(s.createdAt))}</b></div><div class="rr"><span>Customer</span><b>${esc(s.customerName)}</b></div><div class="rr"><span>Vehicle</span><b>${esc(s.model||types[s.vehicleType])}</b></div><div class="rr"><span>Plate</span><b>${esc(s.plate)}</b></div><hr>${s.items.map(i=>`<div class="rr"><span>${esc(i.name)}</span><b>${php(i.amount)}</b></div>`).join('')}<hr><div class="rr"><strong>TOTAL</strong><strong>${php(s.total)}</strong></div><div class="rr"><span>Payment</span><b>${esc(s.payment)}</b></div>${s.tendered!==null?`<div class="rr"><span>Received</span><b>${php(s.tendered)}</b></div><div class="rr"><span>Change</span><b>${php(s.change)}</b></div>`:''}${s.reference?`<div class="rr"><span>Reference</span><b>${esc(s.reference)}</b></div>`:''}${s.notes?`<div class="rr"><span>Notes</span><b>${esc(s.notes)}</b></div>`:''}<hr><div style="font-weight:700">Premium Care. Showroom Results.</div><div style="font-size:11px">This is a transaction summary, NOT a BIR official tax invoice.</div></div><div class="modal-actions"><button class="btn gold" data-action="print">Print / Save PDF</button><button class="btn" data-action="close">Close</button></div></div></div>`}
 function customerVisits(id){return db.sales.filter(s=>s.customerId===id).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))}
 function renderCustomers(){let match=db.customers.filter(c=>norm(c.name).includes(norm(customerFilter))||String(c.phone||'').includes(customerFilter)).sort((a,b)=>a.name.localeCompare(b.name));return head('Customer Records','Every customer can bring multiple vehicles. All visits stay linked to the person who availed the service.')+`<div class="toolbar"><div class="field"><label for="customerSearch">Search customer by name or phone</label><input id="customerSearch" placeholder="Type a name or mobile number" value="${esc(customerFilter)}"></div><button class="btn gold" data-action="gotoCheckout">+ New Checkout</button></div><div id="customerResults">${customerCards(match)}</div>`}
@@ -252,10 +263,10 @@ function renderReports(){let sales=db.sales.filter(s=>!s.voidedAt&&localDate(s.c
 function renderSettings(){return head('Settings & Backup','Back up local records and manage the Google Sheet menu.')+`<div class="stack"><section class="panel"><div class="ptitle">Official AAS Branding</div><div class="twocol"><div class="logobox"><img width="130" height="130" src="${logo}" alt="Official AAS circular logo"></div><div><b>AESTHETIC AUTO SPA</b><p class="help">Official AAS logo cropped from your uploaded service menu. Black, white and gold color scheme.</p><p class="status">The menu syncs when the Google Sheet endpoint is reachable.</p></div></div></section><section class="panel"><div class="ptitle">Local Data Backups</div><p class="help">Browser data may be lost if browsing data is cleared or the app is opened in a different browser. Export a backup regularly.</p><div class="buttons"><button class="btn gold" data-action="backup">Download full JSON backup</button><button class="btn" data-action="csv">Export transactions CSV</button><button class="btn" data-action="restore">Restore backup</button><input id="restoreFile" class="fileinput" type="file" accept="application/json,.json"></div><p class="smallprint">A restored backup replaces this device's current demo records after confirmation.</p></section><section class="panel"><div class="ptitle">Wash Packages & Prices</div><button class="btn" data-action="ownerMenu">Owner Control Center</button><div class="table-scroll"><table><thead><tr><th>Service</th>${Object.values(types).map(x=>`<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${packages.map(p=>`<tr><td>${esc(p.name)}</td>${Object.keys(types).map(k=>`<td>${price(p,k)==null?'—':php(price(p,k))}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="help">Google Sheet menu prices.</p></section></div>`}
 function download(filename,content,type){const blob=new Blob([content],{type}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function csv(){const headers=['receipt_no','date','customer','phone','plate','vehicle','vehicle_class','services','total','payment','notes'];let rows=db.sales.map(s=>[s.receiptNo,s.createdAt,s.customerName,s.phone,s.plate,s.model,types[s.vehicleType],s.items.map(x=>x.name+' '+x.amount).join(' / '),s.total,s.payment,s.notes]);let quoted=(r)=>r.map(x=>'"'+String(x??'').replaceAll('"','""')+'"').join(',');download('AAS_ONE_POS_transactions_'+localDate(new Date())+'.csv',[headers,...rows].map(quoted).join('\r\n'),'text/csv;charset=utf-8')}
-function resetCart(){cart={customerId:null,customerName:'',phone:'',vehicleId:null,plate:'',model:'',type:'sedan',packageId:'daily',addons:{},payment:'Cash',tendered:'',reference:'',notes:''};render()}
-document.addEventListener('click',ev=>{const b=ev.target.closest('[data-tab],[data-action]');if(!b)return;if(b.dataset.tab){setTab(b.dataset.tab);return}let a=b.dataset.action,id=b.dataset.id;if(a==='pickcustomer')pickCustomer(id);else if(a==='pickvehicle')pickVehicle(id);else if(a==='package')setPackage(id);else if(a==='addon')toggleAddon(id);else if(a==='payment'){cart.payment=b.dataset.method;setCartBody()}else if(a==='newcustomer'){cart.customerId=null;cart.customerName='';cart.phone='';render()}else if(a==='checkout')completeSale();else if(a==='clear'){if(confirm('Reset this unsaved checkout?'))resetCart()}else if(a==='close'){document.getElementById('dialog').innerHTML='';showReceipt=null}else if(a==='print')window.print();else if(a==='receipt'){const s=db.sales.find(x=>x.id===id);if(s)receiptModal(s)}else if(a==='gotoCheckout')setTab('checkout');else if(a==='revisit'){cart.customerId=id;let c=db.customers.find(c=>c.id===id);cart.customerName=c?.name||'';cart.phone=c?.phone||'';cart.plate='';cart.model='';cart.vehicleId=null;cart.addons={};setTab('checkout')}else if(a==='openCustomer'){customerExpanded=customerExpanded===id?null:id;render()}else if(a==='backup')download('AAS_ONE_POS_backup_'+localDate(new Date())+'.json',JSON.stringify(db,null,2),'application/json');else if(a==='csv')csv();else if(a==='restore')document.getElementById('restoreFile').click()});
+function resetCart(){cart={customerId:null,customerName:'',phone:'',vehicleId:null,plate:'',model:'',type:'',packageId:'daily',addons:{},payment:'Cash',tendered:'',reference:'',notes:''};render()}
+document.addEventListener('click',ev=>{const b=ev.target.closest('[data-tab],[data-action]');if(!b)return;if(b.dataset.tab){setTab(b.dataset.tab);return}let a=b.dataset.action,id=b.dataset.id;if(a==='pickcustomer')pickCustomer(id);else if(a==='pickvehicle')pickVehicle(id);else if(a==='package')setPackage(id);else if(a==='addon')toggleAddon(id);else if(a==='payment'){cart.payment=b.dataset.method;setCartBody()}else if(a==='newcustomer'){cart.customerId=null;cart.customerName='';cart.phone='';render()}else if(a==='checkout')completeSale();else if(a==='clear'){if(confirm('Reset this unsaved checkout?'))resetCart()}else if(a==='close'){document.getElementById('dialog').innerHTML='';showReceipt=null}else if(a==='print')window.print();else if(a==='receipt'){const s=db.sales.find(x=>x.id===id);if(s)receiptModal(s)}else if(a==='gotoCheckout')setTab('checkout');else if(a==='revisit'){cart.customerId=id;let c=db.customers.find(c=>c.id===id);cart.customerName=c?.name||'';cart.phone=c?.phone||'';cart.plate='';cart.model='';cart.type='';cart.vehicleId=null;cart.addons={};serviceExplicit=false;setTab('checkout')}else if(a==='openCustomer'){customerExpanded=customerExpanded===id?null:id;render()}else if(a==='backup')download('AAS_ONE_POS_backup_'+localDate(new Date())+'.json',JSON.stringify(db,null,2),'application/json');else if(a==='csv')csv();else if(a==='restore')document.getElementById('restoreFile').click()});
 document.addEventListener('input',ev=>{let e=ev.target;if(e.id==='customerName'){cart.customerName=e.value;cart.customerId=null;customerSuggestions()}if(e.id==='customerPhone'){cart.phone=e.value}if(e.id==='plate'){cart.plate=e.value;cart.vehicleId=null;vehicleSuggestions()}if(e.id==='model'){cart.model=e.value}if(e.id==='tendered'){cart.tendered=e.value;let p=e.selectionStart;setCartBody();let input=document.getElementById('tendered');if(input){input.focus();try{input.setSelectionRange(p,p)}catch(_){}}}if(e.id==='reference'){cart.reference=e.value}if(e.id==='notes'){cart.notes=e.value}if(e.id==='customerSearch'){customerFilter=e.value;document.getElementById('customerResults').innerHTML=customerCards(db.customers.filter(c=>norm(c.name).includes(norm(customerFilter))||String(c.phone||'').includes(customerFilter)).sort((a,b)=>a.name.localeCompare(b.name)))}if(e.id==='transactionSearch'){transactionFilter=e.value;document.getElementById('txnResults').innerHTML=transactionsTable(db.sales.filter(s=>[s.receiptNo,s.customerName,s.plate,s.model].some(x=>norm(x).includes(norm(transactionFilter)))).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)))}});
-document.addEventListener('change',async ev=>{const e=ev.target;if(e.id==='type'){cart.type=e.value;cart.addons={};if(price(pkg(cart.packageId),cart.type)==null)cart.packageId='daily';render()}if(e.id==='reportDate'){reportDate=e.value;render()}if(e.id==='restoreFile'){const f=e.files?.[0];if(!f)return;try{const candidate=JSON.parse(await f.text());if(!candidate||!Array.isArray(candidate.customers)||!Array.isArray(candidate.vehicles)||!Array.isArray(candidate.sales))throw Error('Invalid AAS backup format');if(!confirm(`Restore this backup (${candidate.sales.length} transactions)? This replaces the current local records on this browser.`))return;db={...blank(),...candidate};if(!persist())return;customerFilter='';transactionFilter='';customerExpanded=null;resetCart();alert('Backup restored successfully.')}catch(error){alert('Could not restore backup: '+error.message)}finally{e.value=''}}});
+document.addEventListener('change',async ev=>{const e=ev.target;if(e.id==='model'){cart.type=classForModel(cart.model);cart.addons={};cart.approvals={};serviceExplicit=false;pendingTicketId=uid();render()}if(e.id==='reportDate'){reportDate=e.value;render()}if(e.id==='restoreFile'){const f=e.files?.[0];if(!f)return;try{const candidate=JSON.parse(await f.text());if(!candidate||!Array.isArray(candidate.customers)||!Array.isArray(candidate.vehicles)||!Array.isArray(candidate.sales))throw Error('Invalid AAS backup format');if(!confirm(`Restore this backup (${candidate.sales.length} transactions)? This replaces the current local records on this browser.`))return;db={...blank(),...candidate};if(!persist())return;customerFilter='';transactionFilter='';customerExpanded=null;resetCart();alert('Backup restored successfully.')}catch(error){alert('Could not restore backup: '+error.message)}finally{e.value=''}}});
 
 // AAS ONE POS V2: local demonstration of service tickets and owner monitoring.
 // Real anti-tamper security requires authenticated accounts and a server-side audit log.
@@ -282,6 +293,7 @@ function createTicket(){
   if(activeTicketId){alert('This ticket is already open for payment.');return;}
   if(!cart.customerName.trim()){alert('Enter customer name before creating a service ticket.');return;}
   if(!cart.plate.trim()){alert('Enter the plate number / temporary vehicle identifier.');return;}
+  if(!classForModel(cart.model) || classForModel(cart.model)!==cart.type){alert('Select a listed make and model before creating a ticket. Ask the owner to add missing models.');return;}
   if(!serviceExplicit){alert('Tap the requested wash package explicitly first. Do not assume the default.');return;}
   if(!items().length){alert('Select at least one valid wash package.');return;}
   if(!actingStaff.trim()){alert('Enter the cashier name.');return;}
@@ -343,7 +355,7 @@ if(act==='createTicket')createTicket();else if(act==='payTicket')payTicket(id);e
 document.addEventListener('input',event=>{if(event.target.id==='actingStaff')actingStaff=event.target.value;if(event.target.id==='countedCash'){windowCountedCash=event.target.value;const cash=db.sales.filter(s=>localDate(s.createdAt)===reportDate&&s.payment==='Cash').reduce((acc,s)=>acc+s.total,0);document.getElementById('cashVariance').innerHTML=cashVariance(cash);}});
 
 </script><script>
-const STARTER_MENU = {"version": 1, "updatedAt": "2026-11-20T00:00:00+08:00", "vehicleClasses": {"sedan": "Sedan/Hatchback", "mpv": "MPV/Crossover", "suv": "Pickup/SUV", "van": "Van"}, "services": [{"id": "daily", "name": "Daily Clean", "desc": "Premium pink foam, exterior wash, basic vacuum, windows, tire dressing, microfiber finish", "prices": {"sedan": 250, "mpv": 300, "suv": 350, "van": 400}, "category": "wash", "active": true, "starts": false, "min": null, "max": null, "sort": 0, "includes": []}, {"id": "premium", "name": "Premium Wash", "desc": "Pink foam, full vacuum, blower dry, dashboard wipe, spray wax, tire dressing, windows, cabin refresh", "prices": {"sedan": 450, "mpv": 550, "suv": 650, "van": 750}, "category": "wash", "active": true, "starts": false, "min": null, "max": null, "sort": 1, "includes": []}, {"id": "signature", "name": "AAS Signature", "desc": "Premium foam, deep wheels, underwash, vacuum, blower, wax, tire dressing, jambs, glass, dashboard, cabin refresh, QC", "prices": {"sedan": 650, "mpv": 800, "suv": 950, "van": 1100}, "category": "wash", "active": true, "starts": false, "min": null, "max": null, "sort": 2, "includes": ["underwash"]}, {"id": "combo", "name": "Popular Sedan Combo", "desc": "Premium Wash + Underwash + Rain Repellent (regular sedan price ₱800)", "prices": {"sedan": 750, "mpv": null, "suv": null, "van": null}, "category": "wash", "active": true, "starts": false, "min": null, "max": null, "sort": 3, "includes": ["underwash", "rain"], "regularPrice": 800}, {"id": "rain", "name": "Rain Repellent", "group": "Protection & Shine", "prices": {"sedan": 250, "mpv": 250, "suv": 250, "van": 250}, "category": "addon", "active": true, "starts": true, "min": 250, "max": 450, "sort": 6, "includes": []}, {"id": "wax", "name": "Spray Wax Upgrade", "group": "Protection & Shine", "prices": {"sedan": 150, "mpv": 150, "suv": 150, "van": 150}, "category": "addon", "active": true, "starts": true, "min": 150, "max": 300, "sort": 7, "includes": []}, {"id": "tire", "name": "Tire Dressing Upgrade", "group": "Protection & Shine", "prices": {"sedan": 100, "mpv": 100, "suv": 100, "van": 100}, "category": "addon", "active": true, "starts": true, "min": 100, "max": 200, "sort": 8, "includes": []}, {"id": "underwash", "name": "Underwash", "group": "Deep Cleaning", "prices": {"sedan": 100, "mpv": 125, "suv": 150, "van": 200}, "category": "addon", "active": true, "starts": false, "min": null, "max": null, "sort": 9, "includes": []}, {"id": "enginewash", "name": "Engine Wash", "group": "Deep Cleaning", "prices": {"sedan": 200, "mpv": 225, "suv": 250, "van": 300}, "category": "addon", "active": true, "starts": false, "min": null, "max": null, "sort": 10, "includes": []}, {"id": "enginedetail", "name": "Engine Detailing", "group": "Deep Cleaning", "prices": {"sedan": 500, "mpv": 500, "suv": 500, "van": 500}, "category": "addon", "active": true, "starts": true, "min": 500, "max": 1500, "sort": 11, "includes": []}, {"id": "headlight", "name": "Headlight Restoration", "group": "Restoration & Sanitizing", "prices": {"sedan": 800, "mpv": 800, "suv": 800, "van": 800}, "category": "addon", "active": true, "starts": true, "min": 800, "max": 1800, "sort": 12, "includes": []}, {"id": "sanitize", "name": "Interior Sanitizing", "group": "Restoration & Sanitizing", "prices": {"sedan": 300, "mpv": 300, "suv": 300, "van": 300}, "category": "addon", "active": true, "starts": true, "min": 300, "max": 750, "sort": 13, "includes": []}], "food": [{"id": "water", "name": "Bottled Water", "active": true, "price": 25}, {"id": "cola", "name": "Canned Soft Drink", "active": true, "price": 55}, {"id": "coffee", "name": "Iced Coffee", "active": true, "price": 105}, {"id": "matcha", "name": "Iced Matcha Latte", "active": true, "price": 145}, {"id": "chips", "name": "Potato Chips", "active": true, "price": 45}, {"id": "cookie", "name": "Chocolate Chip Cookie", "active": true, "price": 65}], "chemicals": [], "staff": [], "publicView": true};
+const STARTER_MENU = {"version": 1, "updatedAt": "2026-11-20T00:00:00+08:00", "vehicleClasses": {"sedan": "Sedan/Hatchback", "mpv": "MPV/Crossover", "suv": "Pickup/SUV", "van": "Van"}, "services": [{"id": "daily", "name": "Daily Clean", "desc": "Premium pink foam, exterior wash, basic vacuum, windows, microfiber finish", "prices": {"sedan": 250, "mpv": 300, "suv": 350, "van": 400}, "category": "wash", "active": true, "starts": false, "min": null, "max": null, "sort": 0, "includes": []}, {"id": "premium", "name": "Premium Wash", "desc": "Pink foam, full vacuum, blower dry, dashboard wipe, spray wax, tire dressing, windows, cabin refresh", "prices": {"sedan": 450, "mpv": 550, "suv": 650, "van": 750}, "category": "wash", "active": true, "starts": false, "min": null, "max": null, "sort": 1, "includes": []}, {"id": "signature", "name": "AAS Signature", "desc": "Premium foam, deep wheels, underwash, vacuum, blower, wax, tire dressing, jambs, glass, dashboard, cabin refresh, QC", "prices": {"sedan": 650, "mpv": 800, "suv": 950, "van": 1100}, "category": "wash", "active": true, "starts": false, "min": null, "max": null, "sort": 2, "includes": ["underwash"]}, {"id": "combo", "name": "Popular Sedan Combo", "desc": "Premium Wash + Underwash + Rain Repellent (regular sedan price ₱800)", "prices": {"sedan": 750, "mpv": null, "suv": null, "van": null}, "category": "wash", "active": true, "starts": false, "min": null, "max": null, "sort": 3, "includes": ["underwash", "rain"], "regularPrice": 800}, {"id": "rain", "name": "Rain Repellent", "group": "Protection & Shine", "prices": {"sedan": 250, "mpv": 250, "suv": 250, "van": 250}, "category": "addon", "active": true, "starts": true, "min": 250, "max": 450, "sort": 6, "includes": []}, {"id": "wax", "name": "Spray Wax Upgrade", "group": "Protection & Shine", "prices": {"sedan": 150, "mpv": 150, "suv": 150, "van": 150}, "category": "addon", "active": true, "starts": true, "min": 150, "max": 300, "sort": 7, "includes": []}, {"id": "tire", "name": "Tire Dressing Upgrade", "group": "Protection & Shine", "prices": {"sedan": 100, "mpv": 100, "suv": 100, "van": 100}, "category": "addon", "active": true, "starts": true, "min": 100, "max": 200, "sort": 8, "includes": []}, {"id": "underwash", "name": "Underwash", "group": "Deep Cleaning", "prices": {"sedan": 100, "mpv": 125, "suv": 150, "van": 200}, "category": "addon", "active": true, "starts": false, "min": null, "max": null, "sort": 9, "includes": []}, {"id": "enginewash", "name": "Engine Wash", "group": "Deep Cleaning", "prices": {"sedan": 200, "mpv": 225, "suv": 250, "van": 300}, "category": "addon", "active": true, "starts": false, "min": null, "max": null, "sort": 10, "includes": []}, {"id": "enginedetail", "name": "Engine Detailing", "group": "Deep Cleaning", "prices": {"sedan": 500, "mpv": 500, "suv": 500, "van": 500}, "category": "addon", "active": true, "starts": true, "min": 500, "max": 1500, "sort": 11, "includes": []}, {"id": "headlight", "name": "Headlight Restoration", "group": "Restoration & Sanitizing", "prices": {"sedan": 800, "mpv": 800, "suv": 800, "van": 800}, "category": "addon", "active": true, "starts": true, "min": 800, "max": 1800, "sort": 12, "includes": []}, {"id": "sanitize", "name": "Interior Sanitizing", "group": "Restoration & Sanitizing", "prices": {"sedan": 300, "mpv": 300, "suv": 300, "van": 300}, "category": "addon", "active": true, "starts": true, "min": 300, "max": 750, "sort": 13, "includes": []}], "food": [{"id": "water", "name": "Bottled Water", "active": true, "price": 25}, {"id": "cola", "name": "Canned Soft Drink", "active": true, "price": 55}, {"id": "coffee", "name": "Iced Coffee", "active": true, "price": 105}, {"id": "matcha", "name": "Iced Matcha Latte", "active": true, "price": 145}, {"id": "chips", "name": "Potato Chips", "active": true, "price": 45}, {"id": "cookie", "name": "Chocolate Chip Cookie", "active": true, "price": 65}], "chemicals": [], "staff": [], "publicView": true};
 'use strict';
 
 const MENU_CACHE = 'aas_menu_v3';
@@ -377,7 +389,7 @@ function adoptMenu(next) {
   packages = active.filter(row => row.category === 'wash');
   addons = active.filter(row => row.category === 'addon');
   if (changed && !currentTicket()) {
-    if (!Object.hasOwn(types,cart.type)) cart.type = Object.keys(types)[0];
+    cart.type = classForModel(cart.model);
     if (price(pkg(cart.packageId),cart.type) === null) {
       cart.packageId = packages.find(row => price(row,cart.type) !== null)?.id ?? '';
       serviceExplicit = false;
@@ -492,6 +504,12 @@ function renderOwnerEditor(master) {
     <h2>Owner Control Center · Menu v${master.version}</h2>
     <p class="note">Edit the menu records below. To deactivate a service, set active to false. Use null for an unavailable rate or an unset range.</p>
     <section id="catalogEditor"></section>
+    <fieldset class="field"><legend>Vehicle make and model</legend>
+    <label for="ownerVehicleModel">Make and model or alias</label>
+    <input id="ownerVehicleModel" maxlength="100" placeholder="Example: Toyota Hilux Conquest">
+    <label for="ownerVehicleClass">Pricing class</label>
+    <select id="ownerVehicleClass"></select>
+    <button class="btn" type="button" id="addVehicleModel">Add or update model</button></fieldset>
     <details><summary>Advanced menu JSON</summary>
     <div class="field"><label for="ownerMenuData">Menu records (JSON)</label>
     <textarea id="ownerMenuData" rows="18" spellcheck="false"></textarea></div></details>
@@ -501,6 +519,29 @@ function renderOwnerEditor(master) {
   const {version,updatedAt,...data} = master;
   input.value = JSON.stringify(data,null,2);
   setupCatalogEditor(form,input);
+  const modelInput = form.querySelector('#ownerVehicleModel');
+  const classInput = form.querySelector('#ownerVehicleClass');
+  const status = form.querySelector('[role=status]');
+  const updateClasses = () => {
+    classInput.innerHTML = Object.entries(JSON.parse(input.value).vehicleClasses)
+      .map(([id,label])=>`<option value="${esc(id)}">${esc(label)}</option>`).join('');
+  };
+  updateClasses();
+  form.querySelector('#catalogEditor').addEventListener('click',()=>updateClasses());
+  form.querySelector('#addVehicleModel').onclick = () => {
+    const label = modelInput.value.trim();
+    const key = vehicleModelKey(label);
+    if (!key) { status.textContent = 'Enter a make and model.'; return; }
+    const draft = JSON.parse(input.value);
+    const mappings = Object.entries(draft.vehicleModels ?? {}).filter(([name])=>vehicleModelKey(name)!==key);
+    const existingClass = classForModel(label);
+    if (existingClass && existingClass !== classInput.value &&
+        !confirm('Change the pricing class for ' + label + '?')) return;
+    draft.vehicleModels = Object.fromEntries([...mappings,[label,classInput.value]]);
+    input.value = JSON.stringify(draft,null,2);
+    status.textContent = label + ' added to the draft. Save menu to publish.';
+    modelInput.value = '';
+  };
   form.onsubmit = event => {
     event.preventDefault();
     if (!onlineOwnerAction()) return;
@@ -989,6 +1030,42 @@ setInterval(drainQueue,5000);
 window.addEventListener('online',()=>{retryAt=0;drainQueue();});
 document.addEventListener('visibilitychange',()=>{if (!document.hidden) drainQueue();});
 
+function setCarTireBlack(data) {
+  const daily = data.services.find(row=>row.id==='daily' && row.category==='wash');
+  const tire = data.services.find(row=>row.id==='tire' && row.category==='addon');
+  if (!daily || !tire) throw new Error('Daily Wash or the tire dressing add-on is missing from this menu.');
+  data.vehicleModels ??= {};
+  daily.desc = (daily.desc ?? '').split(',').filter(
+    part=>!/^tire (?:dressing|black)$/i.test(part.trim())).map(part=>part.trim()).join(', ');
+  daily.includes = daily.includes.filter(id=>id!==tire.id);
+  Object.assign(tire,{name:'Tire Black',active:true,starts:false,min:null,max:null});
+  for (const key of Object.keys(data.vehicleClasses)) {
+    if (['sedan','mpv','suv','van'].includes(key)) tire.prices[key] = 100;
+  }
+}
+
+function addMotorcyclePricing(data) {
+  data.vehicleModels ??= {};
+  data.vehicleClasses.motorcycle = 'Motorcycle';
+  for (const row of data.services) {
+    if (!Object.hasOwn(row.prices,'motorcycle')) row.prices.motorcycle = null;
+  }
+  const defaults = [
+    {id:'motorcycle_wash',name:'Motorcycle Wash',category:'wash',amount:150},
+    {id:'motorcycle_wax',name:'Motorcycle Wax',category:'addon',amount:50},
+    {id:'motorcycle_tire_black',name:'Motorcycle Tire Black',category:'addon',amount:50}
+  ];
+  let sort = Math.max(0,...data.services.map(row=>row.sort));
+  for (const {id,name,category,amount} of defaults) {
+    if (data.services.some(row=>row.id===id)) continue;
+    const prices = Object.fromEntries(Object.keys(data.vehicleClasses).map(key=>
+      [key,key==='motorcycle'?amount:null]));
+    data.services.push({id,name,category,active:true,prices,includes:[],starts:false,
+      min:null,max:null,sort:++sort,group:'Motorcycle add-ons',
+      incentiveRate:category==='wash'?40:0});
+  }
+}
+
 function setupCatalogEditor(form, json) {
   const editor = form.querySelector('#catalogEditor');
   const rateOptions = [5,10,15,20,25,30,35,40];
@@ -1000,7 +1077,9 @@ function setupCatalogEditor(form, json) {
       <div class="buttons"><button type="button" data-add="wash">Add package</button>
       <button type="button" data-add="addon">Add add-on</button>
       <button type="button" data-add="food">Add food or drink</button>
-      <button type="button" data-add="staff">Add staff</button></div>
+      <button type="button" data-add="staff">Add staff</button>
+      <button type="button" data-add="motorcycle">Add motorcycle pricing</button>
+      <button type="button" data-add="car-tire">Set Daily Wash and Tire Black pricing</button></div>
       <label>Catalog item <select id="catalogItem">${rows.map(item=>
         `<option value="${esc(item.id)}" ${item===row?'selected':''}>${esc(item.name)} · ${item.category || (item.role ? 'Staff' : 'F&B')}</option>`).join('')}</select></label>
       <div class="field" id="catalogFields"></div>`;
@@ -1063,6 +1142,22 @@ function setupCatalogEditor(form, json) {
     const type = event.target.closest('[data-add]')?.dataset.add;
     if (!type) return;
     const data = JSON.parse(json.value);
+    if (type==='car-tire') {
+      try {
+        setCarTireBlack(data);
+        json.value = JSON.stringify(data,null,2);
+        draw('tire');
+      } catch (error) {
+        form.querySelector('[role=status]').textContent = error.message;
+      }
+      return;
+    }
+    if (type==='motorcycle') {
+      addMotorcyclePricing(data);
+      json.value = JSON.stringify(data,null,2);
+      draw('motorcycle_wash');
+      return;
+    }
     const id = 'item_'+uid();
     if (type==='food') data.food.push({id,name:'New food or drink',active:false,price:0,cost:0,stock:0,lowStock:0});
     else if (type==='staff') data.staff.push({id,name:'New washer',active:false,role:'Wash Technician'});

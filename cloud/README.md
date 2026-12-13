@@ -46,3 +46,20 @@ Rollback: point the POS back to the Apps Script URL; mirrored rows keep the same
 - Sheets copy method (A: Apps Script receiver, recommended and built here; B: service account).
 - Off-site backup destination (backups currently stay on the volume).
 - Payment-proof images already in Google Drive: copy into `/data/proofs/` during migration.
+
+## Vehicle pricing
+
+On the updated POS, enter or select the make and model to derive the pricing class.
+For an unlisted model or alias, an Owner can add a mapping in the Owner Control
+Center and publish the menu. Returning vehicles are reclassified from their model
+instead of reusing an old manually selected class.
+
+The two pricing setup buttons add Motorcycle Wash (₱150), Motorcycle Wax (₱50),
+and Motorcycle Tire Black (₱50), and configure car Tire Black as a ₱100 add-on
+outside Daily Wash. The Owner must save the menu before the new rates take effect.
+
+Railway flags mismatched service-sale classes for review. Older menu versions
+without an Owner catalog still accept unlisted models for existing clients and
+queued receipts. Once an Owner publishes a menu with a catalog, unknown model
+sales using that menu version are held for review. The catalog validates the
+model selected by the cashier and cannot identify a vehicle from its plate alone.

@@ -76,7 +76,7 @@ def public_menu(menu):
         row["includes"] = [i for i in r["includes"] if i in active]
         services.append(row)
     return {"version": menu["version"], "updatedAt": menu["updatedAt"], "vehicleClasses": menu["vehicleClasses"],
-            "services": services,
+            "services": services, "vehicleModels": menu.get("vehicleModels", {}),
             "food": [{"id": f["id"], "name": f["name"], "price": f["price"], "active": f["active"]}
                      for f in menu["food"] if f["active"]],
             "chemicals": [], "staff": [], "publicView": True}
@@ -114,12 +114,14 @@ def save_menu(conn, proposed, version):
     nxt = {"vehicleClasses": data["vehicleClasses"], "services": data["services"], "food": food,
            "chemicals": data["chemicals"], "staff": data["staff"], "version": version + 1,
            "updatedAt": iso_now()}
+    if "vehicleModels" in data or "vehicleModels" in old:
+        nxt["vehicleModels"] = data.get("vehicleModels", old.get("vehicleModels", {}))
     if len(js_stringify(nxt)) > 45000:  # one Google Sheet cell in the mirror
         raise AppError("Menu exceeds the single-version storage limit.")
     log = []
-    for key in ("vehicleClasses", "services", "food", "chemicals", "staff"):
-        index = (lambda v: v) if key == "vehicleClasses" else (lambda v: {r["id"]: r for r in v})
-        before, after = index(old[key]), index(nxt[key])
+    for key in ("vehicleClasses", "vehicleModels", "services", "food", "chemicals", "staff"):
+        index = (lambda v: v) if key in ("vehicleClasses", "vehicleModels") else (lambda v: {r["id"]: r for r in v})
+        before, after = index(old.get(key, {})), index(nxt.get(key, {}))
         for i in dict.fromkeys([*before.keys(), *after.keys()]):
             b, a = js_stringify(before.get(i)), js_stringify(after.get(i))
             if b != a:
@@ -139,11 +141,26 @@ def ledger_row(conn, kind, event_id):
     return conn.execute("SELECT * FROM events WHERE client_uuid=? AND kind=?", (event_id, kind)).fetchone()
 
 
+VEHICLE_CLASSES = {'motorcycle': 'motorcycle', 'toyotahilux': 'suv', 'toyotafortuner': 'suv', 'toyotavios': 'sedan', 'toyotacorollaaltis': 'sedan', 'toyotawigo': 'sedan', 'toyotainnova': 'mpv', 'toyotaavanza': 'mpv', 'toyotaveloz': 'mpv', 'toyotahiace': 'van', 'hondacivic': 'sedan', 'hondacity': 'sedan', 'hondabrio': 'sedan', 'hondabrv': 'mpv', 'isuzudmax': 'suv', 'isuzumux': 'suv', 'nissannavara': 'suv', 'nissanurvan': 'van', 'mitsubishistrada': 'suv', 'mitsubishitriton': 'suv', 'mitsubishimonterosport': 'suv', 'mitsubishixpander': 'mpv', 'fordranger': 'suv', 'fordeverest': 'suv'}
+
+
+def vehicle_model_key(model):
+    if not isinstance(model, str):
+        return None
+    return "".join(ch for ch in model.lower() if ch in "abcdefghijklmnopqrstuvwxyz0123456789")
+
+
 def check_receipt(conn, receipt):
     menu = version_menu(conn, receipt.get("menuVersion"))
     if not menu:
         return {"ok": False, "reason": "Menu version unavailable"}
-    result = valid_order(menu, receipt.get("vehicleType"), receipt.get("items"), receipt.get("ticketId"),
+    key = vehicle_model_key(receipt.get("model"))
+    overrides = {vehicle_model_key(name): kind for name, kind in menu.get("vehicleModels", {}).items()}
+    expected = overrides.get(key, VEHICLE_CLASSES.get(key))
+    supplied = receipt.get("vehicleType")
+    if (expected is not None and supplied != expected) or (expected is None and "vehicleModels" in menu):
+        return {"ok": False, "reason": "Vehicle model is unlisted or does not match the pricing class"}
+    result = valid_order(menu, expected or supplied, receipt.get("items"), receipt.get("ticketId"),
                          lambda v, tid, veh, line: auth.equal_text(line.get("approval"),
                                                                    auth.approval(conn, v, tid, veh, line)))
     total = receipt.get("total")

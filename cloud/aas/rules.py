@@ -86,6 +86,10 @@ def validate_menu(menu):
     vc = menu.get("vehicleClasses")
     classes = list(vc.keys()) if isinstance(vc, dict) else []
     require(len(classes) > 0 and all(menu_id(k) and menu_text(vc[k]) for k in classes), "vehicle classes")
+    models = menu.get("vehicleModels", {})
+    require(isinstance(models, dict)
+            and all(menu_text(label) and isinstance(kind, str) and kind in classes
+                    for label, kind in models.items()), "vehicle model classifications")
     for key in ("services", "food", "chemicals", "staff"):
         rows = menu.get(key)
         require(isinstance(rows, list)
