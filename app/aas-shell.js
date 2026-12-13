@@ -857,8 +857,9 @@
   function billing() {
     var open = openOrders().sort(function (a, b) { return a.createdAt.localeCompare(b.createdAt); });
     var today = typeof manilaDay === 'function' ? manilaDay() : '';
-    var paid = (db.tickets || []).filter(function (t) { return t.status === 'PAID' && (!today || localDate(t.createdAt) === today); })
-      .sort(function (a, b) { return b.createdAt.localeCompare(a.createdAt); });
+    var paidAt = function (t) { var sl = (db.sales || []).find(function (x) { return x.id === t.saleId; }); return sl ? sl.createdAt : t.createdAt; };
+    var paid = (db.tickets || []).filter(function (t) { return t.status === 'PAID' && (!today || localDate(paidAt(t)) === today); })
+      .sort(function (a, b) { return paidAt(b).localeCompare(paidAt(a)); });
     var who = function (t) { return t.work && t.work.staff && t.work.staff.length ? t.work.staff.map(function (p) { return p.name; }).join(' + ') : ''; };
     return '<h1>Billing</h1><p class="note">Cars waiting for payment. Tap <b>Receive Payment</b> when the car is done.</p>' +
       '<div class="buttons" style="margin:8px 0 14px"><button class="btn gold" data-aas-go="order">+ New Service Order</button></div>' +
@@ -872,11 +873,11 @@
           (access && access.role === 'owner' ? '<button class="btn warn" data-action="cancelTicket" data-id="' + esc(t.id) + '">Cancel order</button>' : '') +
           '</div></div>';
       }).join('') : '<div class="empty">No cars waiting for payment.</div>') +
-      (paid.length ? '<details style="margin-top:16px"><summary>Paid today (' + paid.length + ')</summary>' + paid.map(function (t) {
+      (paid.length ? '<h2 style="margin-top:22px">Paid today (' + paid.length + ')</h2>' + paid.map(function (t) {
         return '<div class="ticket-panel"><div class="ticket-row"><div>' + carHead(t) +
-          '<p><span class="status-label paid">PAID</span> ' + php(t.amount) + '</p></div>' +
-          '<div class="buttons"><button class="btn" data-action="ticketReceipt" data-id="' + esc(t.id) + '">Receipt</button></div></div></div>';
-      }).join('') + '</details>' : '');
+          '<p><span class="status-label paid">PAID</span> ' + php(t.amount) + ' · ' + esc(humanDate(paidAt(t))) + '</p></div></div>' +
+          '<div class="buttons"><button class="btn gold" data-action="ticketReceipt" data-id="' + esc(t.id) + '">🖨 Print customer copy</button></div></div>';
+      }).join('') : '');
   }
 
   function install() {
@@ -934,6 +935,9 @@
       document.getElementById('staffAccounts').hidden = !owner;
       document.querySelectorAll('.side [data-tab]').forEach(function (n) { n.classList.toggle('active', n.dataset.tab === tab); });
       if (!access) { signInScreen(); return; }
+      // 1.0.12: Settings (device pairing, backup), Audit and Reports are Owner-only, even if opened directly.
+      if (!owner && ['settings', 'audit', 'reports'].indexOf(tab) !== -1) tab = 'home';
+      if (tab === 'finance' && !owner && !cfo) tab = 'home';
       if (tab === 'finance') { financeScreen(); return; }
       if (tab === 'home') { dashboard(); return; }
       accessRender();
@@ -1147,7 +1151,14 @@
         if (paid && paid.status === 'PAID') {
           var sale = db.sales.find(function (s) { return s.id === paid.saleId; });
           var food = ((db.operations && db.operations.food) || []).filter(function (f) { return f.createdAt >= started; }).pop() || null;
-          if (sale) { last = payload(sale, food); justPaid = true; topBar(); }
+          if (sale) {
+            last = payload(sale, food); justPaid = true; topBar();
+            // 1.0.9: on Receive Payment → 1) open the cash drawer, 2) print the customer copy automatically.
+            var p1 = last;
+            (window.aasOpenDrawer ? window.aasOpenDrawer() : Promise.resolve())
+              .then(function () { return bridgeUp(); })
+              .then(function (up) { if (up && p1) printNow(p1); else note('Printer not reachable - press PRINT CUSTOMER COPY', true); });
+          }
         }
         return out;
       };
@@ -1210,4 +1221,45 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
   window.addEventListener('load', install);
+})();
+
+/* 1.0.8 / 1.0.9: Cash drawer — opens through the receipt printer's drawer port whenever a payment is received
+   (Billing → Receive Payment, and F&B checkout), any payment method. Reprints never open it.
+   Needs the print bridge (POST http://localhost:4000/open-drawer). window.aasOpenDrawer() opens it by hand. */
+(function () {
+  var BRIDGE = 'http://localhost:4000';
+  function openDrawer() {
+    return fetch(BRIDGE + '/open-drawer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      .then(function (r) { return r.json().catch(function () { return { ok: r.ok }; }); })
+      .catch(function () { return { ok: false }; });
+  }
+  window.aasOpenDrawer = openDrawer;
+  function list(kind) {
+    if (typeof db === 'undefined' || !db) return [];
+    if (kind === 'food') return (db.operations && db.operations.food) || [];
+    return db.sales || [];
+  }
+  function draft() { try { return typeof foodDraft !== 'undefined' ? foodDraft : null; } catch (e) { return null; } }
+  function wrap(name, kind) {
+    var f = window[name];
+    if (typeof f !== 'function' || f.aasDrawer) return;
+    var w = function () {
+      var seen = {};
+      list(kind).forEach(function (x) { if (x && x.id) seen[x.id] = 1; });
+      var d0 = draft(), cashFood = kind === 'food' && !!d0;
+      var out = f.apply(this, arguments);
+      Promise.resolve(out).then(function () {
+        var cash = kind === 'food'
+          ? cashFood && draft() !== d0   // F&B: the order went through (checkout resets the draft)
+          : list(kind).some(function (x) { return x && x.id && !seen[x.id] && x.payment === 'Cash' && !x.voidedAt; });
+        if (cash) openDrawer();
+      }).catch(function () {});
+      return out;
+    };
+    Object.keys(f).forEach(function (k) { w[k] = f[k]; });   // keep the other wrappers' flags
+    w.aasDrawer = true;
+    window[name] = w;
+  }
+  function install() { wrap('finishFood', 'food'); }   // Billing payments open the drawer in the print block above
+  window.addEventListener('load', function () { setTimeout(install, 50); setTimeout(install, 1500); });
 })();

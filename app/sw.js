@@ -6,13 +6,14 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v15';
+const CACHE = 'aas-one-pos-shell-v21';
 const SHELL = [
   './',
   './index.html',
   './aas-shell.js',
   './aas-signin.css',
   './img/signin-bg.jpg',
+  './img/logo.png',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',

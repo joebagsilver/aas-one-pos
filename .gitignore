@@ -6,3 +6,6 @@ smoke-output/
 backend/
 source/
 cloud/.env
+__pycache__/
+*.pyc
+.pytest_cache/
