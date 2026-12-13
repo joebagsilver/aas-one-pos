@@ -503,6 +503,12 @@ function renderOwnerEditor(master) {
   root.innerHTML = `<div class="modal-cover"><form class="modal" role="dialog" aria-modal="true" aria-label="Owner Control Center">
     <h2>Owner Control Center · Menu v${master.version}</h2>
     <p class="note">Edit the menu records below. To deactivate a service, set active to false. Use null for an unavailable rate or an unset range.</p>
+    <fieldset class="field"><legend>Motorcycle prices</legend>
+      ${motorcycleDefaults.map(({id,name,amount})=>`<label for="quick-${id}">${esc(name)} (₱)</label>
+      <input id="quick-${id}" data-motorcycle-price="${id}" type="number" min="0" step="0.01"
+        inputmode="decimal" value="${esc(master.services.find(row=>row.id===id)?.prices.motorcycle ?? amount)}">`).join('')}
+      <button class="btn gold" type="submit" data-save-motorcycle>Save motorcycle prices</button>
+    </fieldset>
     <section id="catalogEditor"></section>
     <fieldset class="field"><legend>Vehicle make and model</legend>
     <label for="ownerVehicleModel">Make and model or alias</label>
@@ -546,7 +552,19 @@ function renderOwnerEditor(master) {
     event.preventDefault();
     if (!onlineOwnerAction()) return;
     let proposed;
-    try {proposed = validateMenu(JSON.parse(input.value));}
+    try {
+      if (event.submitter?.hasAttribute('data-save-motorcycle')) {
+        const rates = {};
+        for (const field of form.querySelectorAll('[data-motorcycle-price]')) {
+          const amount = field.valueAsNumber;
+          if (!money(amount)) throw Error('Enter a valid peso price in each motorcycle field.');
+          rates[field.dataset.motorcyclePrice] = amount;
+        }
+        const motorcycleMenu = JSON.parse(JSON.stringify(data));
+        addMotorcyclePricing(motorcycleMenu,rates);
+        proposed = validateMenu(motorcycleMenu);
+      } else proposed = validateMenu(JSON.parse(input.value));
+    }
     catch (error) {form.querySelector('[role=status]').textContent = error.message; return;}
     pinDialog('Confirm menu save',async pin => {
       try {
@@ -1044,22 +1062,31 @@ function setCarTireBlack(data) {
   }
 }
 
-function addMotorcyclePricing(data) {
+const motorcycleDefaults = [
+    {id:'motorcycle_wash',name:'Motorcycle Wash',category:'wash',amount:150},
+    {id:'motorcycle_wax',name:'Motorcycle Wax',category:'addon',amount:50},
+    {id:'motorcycle_tire_black',name:'Motorcycle Tire Black',category:'addon',amount:50}
+  ];
+
+function addMotorcyclePricing(data, rates = {}) {
   data.vehicleModels ??= {};
   data.vehicleClasses.motorcycle = 'Motorcycle';
   for (const row of data.services) {
     if (!Object.hasOwn(row.prices,'motorcycle')) row.prices.motorcycle = null;
   }
-  const defaults = [
-    {id:'motorcycle_wash',name:'Motorcycle Wash',category:'wash',amount:150},
-    {id:'motorcycle_wax',name:'Motorcycle Wax',category:'addon',amount:50},
-    {id:'motorcycle_tire_black',name:'Motorcycle Tire Black',category:'addon',amount:50}
-  ];
   let sort = Math.max(0,...data.services.map(row=>row.sort));
-  for (const {id,name,category,amount} of defaults) {
-    if (data.services.some(row=>row.id===id)) continue;
+  for (const {id,name,category,amount} of motorcycleDefaults) {
+    const existing = data.services.find(row=>row.id===id);
+    const price = rates[id] ?? amount;
+    if (existing) {
+      if (Object.hasOwn(rates,id)) {
+        existing.prices.motorcycle = price;
+        existing.active = true;
+      }
+      continue;
+    }
     const prices = Object.fromEntries(Object.keys(data.vehicleClasses).map(key=>
-      [key,key==='motorcycle'?amount:null]));
+      [key,key==='motorcycle'?price:null]));
     data.services.push({id,name,category,active:true,prices,includes:[],starts:false,
       min:null,max:null,sort:++sort,group:'Motorcycle add-ons',
       incentiveRate:category==='wash'?40:0});
@@ -1078,7 +1105,6 @@ function setupCatalogEditor(form, json) {
       <button type="button" data-add="addon">Add add-on</button>
       <button type="button" data-add="food">Add food or drink</button>
       <button type="button" data-add="staff">Add staff</button>
-      <button type="button" data-add="motorcycle">Add motorcycle pricing</button>
       <button type="button" data-add="car-tire">Set Daily Wash and Tire Black pricing</button></div>
       <label>Catalog item <select id="catalogItem">${rows.map(item=>
         `<option value="${esc(item.id)}" ${item===row?'selected':''}>${esc(item.name)} · ${item.category || (item.role ? 'Staff' : 'F&B')}</option>`).join('')}</select></label>
@@ -1150,12 +1176,6 @@ function setupCatalogEditor(form, json) {
       } catch (error) {
         form.querySelector('[role=status]').textContent = error.message;
       }
-      return;
-    }
-    if (type==='motorcycle') {
-      addMotorcyclePricing(data);
-      json.value = JSON.stringify(data,null,2);
-      draw('motorcycle_wash');
       return;
     }
     const id = 'item_'+uid();
