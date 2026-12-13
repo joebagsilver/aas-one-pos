@@ -213,3 +213,29 @@ def test_owner_vehicle_catalog_publishes_and_guards_checkout(env):
     results = push(env, ("service", known), ("service", unknown))["results"]
     assert results[0]["status"] == "POSTED"
     assert results[1]["status"].startswith("REVIEW: Vehicle model")
+
+
+def test_sales_report_period_and_permissions(env):
+    before = sale(createdAt="2026-12-12T15:59:59Z", receiptNo="BEFORE")
+    posted = sale(createdAt="2026-12-12T16:00:00Z", receiptNo="MIDNIGHT")
+    voided = sale(createdAt="2026-12-13T04:00:00Z", receiptNo="VOID")
+    flagged = sale(createdAt="2026-12-13T05:00:00Z", receiptNo="REVIEW", total=399)
+    second = env.call(action="pairDevice", label="Second device", pin=PIN)
+    assert push(env, ("service", before), ("service", posted), ("service", flagged))["ok"]
+    assert env.call(action="pushEvents", deviceId=second["deviceId"], token=second["token"],
+                    **env.cashier, events=[{"kind": "service", "id": voided["id"], "payload": voided}])["ok"]
+    assert env.call(action="voidSale", **env.device, pin=PIN, kind="service",
+                    saleId=voided["id"], reason="Test correction")["ok"]
+    period = {"action": "salesReport", "start": "2026-12-13", "end": "2026-12-14"}
+    assert not env.call(**period, **env.cashier)["ok"]
+    cfo = env.call(action="issueAccess", pin=PIN, role="cfo", name="Finance")["credential"]
+    account_id, access_key = cfo.split(".")
+    owner = env.call(**period, ownerPin=PIN)
+    assert owner == env.call(**period, accountId=account_id, accessKey=access_key)
+    rows = {row["receipt"]: row for row in owner["sales"]}
+    assert set(rows) == {"MIDNIGHT", "VOID", "REVIEW"}
+    assert rows["MIDNIGHT"]["status"] == "POSTED" and rows["MIDNIGHT"]["amount"] == 400
+    assert rows["VOID"]["status"] == "VOIDED"
+    assert rows["REVIEW"]["status"].startswith("REVIEW:")
+    assert not env.call(action="salesReport", ownerPin=PIN, start="2026-02-30", end="2026-12-14")["ok"]
+    assert not env.call(action="salesReport", ownerPin=PIN, start="2026-01-01", end="2026-12-14")["ok"]

@@ -50,7 +50,7 @@
 <button data-tab="checkout" class="active"><span class="ico">✦</span>New Checkout</button>
 <button data-tab="customers"><span class="ico">♙</span>Customers</button>
 <button data-tab="transactions"><span class="ico">▤</span>Transactions</button>
-<button data-tab="finance">Synced Finance</button>
+<button data-tab="finance">All-device Sales</button>
 <button data-tab="reports"><span class="ico">▥</span>Sales Report</button>
 <button data-action="weeklyIncentives">Weekly Incentives (Mon–Sat)</button>
 <button data-tab="tickets"><span class="ico">▣</span>Service Tickets</button>
@@ -154,11 +154,25 @@ function validOrder(menu, vehicle, items, ticketId, verifyApproval) {
 'use strict';
 const logo='img/logo.png'; // 1.0.10: was a 280 KB inline SVG; now a cached 10 KB file
 document.getElementById('brandLogo').src=logo;
+const salesDayFormat = new Intl.DateTimeFormat('en', {
+  timeZone:'Asia/Manila', year:'numeric', month:'2-digit', day:'2-digit'
+});
+function manilaSalesDay(date) {
+  const values = salesDayFormat.formatToParts(date);
+  const get=type=>values.find(part=>part.type===type).value;
+  return get('year')+'-'+get('month')+'-'+get('day');
+}
+
+function manilaDay() {
+  // The owner report and the finance ledger use Manila business dates.
+  return manilaSalesDay(new Date());
+}
+
 const KEY='aas_one_pos_demo_v1';
 let types={}, packages=[], addons=[];
 function blank(){return{version:1,customers:[],vehicles:[],sales:[],tickets:[],audit:[]}}
 function load(){try{let x=JSON.parse(localStorage.getItem(KEY));if(x&&Array.isArray(x.customers)&&Array.isArray(x.vehicles)&&Array.isArray(x.sales))return{...blank(),...x};}catch(e){console.warn(e)}return blank()}
-let db=load();let tab='checkout';let showReceipt=null;let customerFilter='';let transactionFilter='';let reportDate=localDate(new Date());let customerExpanded=null;
+let db=load();let tab='checkout';let showReceipt=null;let customerFilter='';let transactionFilter='';let reportDate=manilaDay();let reportStart=reportDate;let customerExpanded=null;
 const vehicleCatalog = {"Motorcycle":"motorcycle","Toyota Hilux": "suv", "Toyota Fortuner": "suv", "Toyota Vios": "sedan", "Toyota Corolla Altis": "sedan", "Toyota Wigo": "sedan", "Toyota Innova": "mpv", "Toyota Avanza": "mpv", "Toyota Veloz": "mpv", "Toyota Hiace": "van", "Honda Civic": "sedan", "Honda City": "sedan", "Honda Brio": "sedan", "Honda BR-V": "mpv", "Isuzu D-Max": "suv", "Isuzu mu-X": "suv", "Nissan Navara": "suv", "Nissan Urvan": "van", "Mitsubishi Strada": "suv", "Mitsubishi Triton": "suv", "Mitsubishi Montero Sport": "suv", "Mitsubishi Xpander": "mpv", "Ford Ranger": "suv", "Ford Everest": "suv"};
 function vehicleModelKey(model) {
   return String(model ?? '').toLowerCase().replace(/[^a-z0-9]/g,'');
@@ -258,15 +272,80 @@ function customerVisits(id){return db.sales.filter(s=>s.customerId===id).sort((a
 function renderCustomers(){let match=db.customers.filter(c=>norm(c.name).includes(norm(customerFilter))||String(c.phone||'').includes(customerFilter)).sort((a,b)=>a.name.localeCompare(b.name));return head('Customer Records','Every customer can bring multiple vehicles. All visits stay linked to the person who availed the service.')+`<div class="toolbar"><div class="field"><label for="customerSearch">Search customer by name or phone</label><input id="customerSearch" placeholder="Type a name or mobile number" value="${esc(customerFilter)}"></div><button class="btn gold" data-action="gotoCheckout">+ New Checkout</button></div><div id="customerResults">${customerCards(match)}</div>`}
 function customerCards(match){if(!match.length)return `<div class="empty">No matching customers yet.<br>Complete the first sale to create a customer profile automatically.</div>`;return match.map(c=>{let visits=customerVisits(c.id);let vehicles=[...new Map(visits.map(s=>[s.vehicleId,s])).values()];let expanded=customerExpanded===c.id;return `<div class="profile"><div class="buttons" style="align-items:center;justify-content:space-between"><div><h3>${esc(c.name)}</h3><div class="meta">${esc(c.phone||'No mobile number')} · ${visits.length} visits · ${vehicles.length} vehicles</div></div><div class="buttons"><button class="btn" data-action="openCustomer" data-id="${esc(c.id)}">${expanded?'Hide history':'View history'}</button><button class="btn gold" data-action="revisit" data-id="${esc(c.id)}">New Sale</button></div></div>${expanded?`<div class="tags">${vehicles.length?vehicles.map(v=>`<div class="tag">🚗 <b>${esc(v.plate)}</b> · ${esc(v.model||types[v.vehicleType])} · ${visits.filter(s=>s.vehicleId===v.vehicleId).length} visits</div>`).join(''):'No vehicles yet'}</div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Vehicle</th><th>Services</th><th>Amount</th><th>Receipt</th></tr></thead><tbody>${visits.map(s=>`<tr><td>${esc(humanDate(s.createdAt))}</td><td>${esc(s.plate)}<br><small>${esc(s.model||types[s.vehicleType])}</small></td><td>${esc(s.items.map(i=>i.name).join(', '))}</td><td>${php(s.total)}</td><td><button class="link-button" data-action="receipt" data-id="${esc(s.id)}">${esc(s.receiptNo)}</button></td></tr>`).join('')}</tbody></table></div>`:''}</div>`}).join('')}
 function renderTransactions(){let matches=db.sales.filter(s=>[s.receiptNo,s.customerName,s.plate,s.model].some(x=>norm(x).includes(norm(transactionFilter)))).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));return head('Transactions','Search previous checkouts by customer, plate, or transaction number.')+`<div class="toolbar"><div class="field"><label for="transactionSearch">Search transaction</label><input id="transactionSearch" value="${esc(transactionFilter)}" placeholder="Plate, client, receipt, model"></div></div><div id="txnResults">${transactionsTable(matches)}</div>`}
-function transactionsTable(sales){if(!sales.length)return `<div class="empty">No transaction records found.<br>Completed checkouts appear here automatically.</div>`;return `<div class="table-scroll"><table><thead><tr><th>Date / No.</th><th>Customer</th><th>Vehicle</th><th>Services</th><th>Payment</th><th>Total</th></tr></thead><tbody>${sales.map(s=>`<tr><td><button class="link-button" data-action="receipt" data-id="${esc(s.id)}">${esc(s.receiptNo)}</button><br>${esc(humanDate(s.createdAt))}</td><td>${esc(s.customerName)}</td><td>${esc(s.plate)}<br><small>${esc(s.model||types[s.vehicleType])}</small></td><td>${esc(s.items.map(x=>x.name).join(', '))}</td><td>${esc(s.payment)}</td><td>${php(s.total)}</td></tr>`).join('')}</tbody></table></div>`}
-function renderReports(){let sales=db.sales.filter(s=>!s.voidedAt&&localDate(s.createdAt)===reportDate);let sum=sales.reduce((n,s)=>n+s.total,0),cash=sales.filter(s=>s.payment==='Cash').reduce((n,s)=>n+s.total,0);return head('Daily Sales Report','Recorded sales for a selected day on this device.')+`<div class="toolbar"><div class="field" style="max-width:270px"><label for="reportDate">Reporting date</label><input id="reportDate" type="date" value="${esc(reportDate)}"></div><button class="btn" data-action="csv">Export all transactions CSV</button></div><div class="metrics"><div class="metric"><span>Total sales</span><strong>${php(sum)}</strong></div><div class="metric"><span>Vehicles / visits</span><strong>${sales.length}</strong></div><div class="metric"><span>Cash recorded</span><strong>${php(cash)}</strong></div></div><div class="group-name">Transactions for ${esc(reportDate)}</div>${transactionsTable(sales.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)))}`}
+function transactionsTable(sales){if(!sales.length)return `<div class="empty">No transaction records found.<br>Completed checkouts appear here automatically.</div>`;return `<div class="table-scroll"><table><thead><tr><th>Date / No.</th><th>Customer</th><th>Vehicle</th><th>Services</th><th>Payment</th><th>Total</th></tr></thead><tbody>${sales.map(s=>`<tr><td><button class="link-button" data-action="receipt" data-id="${esc(s.id)}">${esc(s.receiptNo)}</button><br>${esc(humanDate(s.createdAt))}</td><td>${esc(s.customerName)}</td><td>${esc(s.plate)}<br><small>${esc(s.model||types[s.vehicleType])}</small></td><td>${esc(s.items.map(x=>x.name).join(', '))}</td><td>${esc(s.payment)}<br>${saleSyncBadge(s, 'service')}</td><td>${php(s.total)}</td></tr>`).join('')}</tbody></table></div>`}
+function saleSyncLabel(sale) {
+  if (sale.voidedAt) return 'Voided';
+  if (sale.syncError || sale.ledgerStatus?.startsWith('REVIEW:')) return 'For review';
+  if (sale.postedAt) return 'Synced';
+  return sale.queued === true ? 'Pending sync' : 'Local record';
+}
+
+function saleSyncBadge(sale, kind) {
+  return `<small data-sale-state="${esc(kind)}" data-sale-id="${esc(sale.id)}">${saleSyncLabel(sale)}</small>`;
+}
+
+function dailySalesRows(start, end) {
+  const kinds = ['service', 'food'];
+  return kinds.flatMap(kind => records(kind).flatMap(sale => {
+    const date = new Date(sale.createdAt);
+    if (!sale.createdAt || !Number.isFinite(date.getTime())) return [];
+    const day = manilaSalesDay(date);
+    return day >= start && day <= end ? [{kind, sale}] : [];
+  })).sort((left, right) => right.sale.createdAt.localeCompare(left.sale.createdAt));
+}
+
+function dailySalesPanel(start, showReceipts = false, end = start) {
+  if (!start || !end || start > end) return '<div class="empty">Choose a valid date range.</div>';
+  const rows = dailySalesRows(start, end);
+  const totals = {service:0, food:0, cash:0, active:0};
+  for (const {kind, sale} of rows) {
+    if (sale.voidedAt) continue;
+    const cents = Math.round(Number(sale.total) * 100);
+    if (!Number.isFinite(cents)) continue;
+    totals[kind] += cents;
+    totals.active++;
+    if (sale.payment === 'Cash') totals.cash += cents;
+  }
+  const metrics = [
+    ['Services + F&B', php((totals.service + totals.food) / 100)],
+    ['Service sales', php(totals.service / 100)],
+    ['F&B sales', php(totals.food / 100)],
+    ['Cash collected', php(totals.cash / 100)],
+    ['Paid transactions', totals.active]
+  ];
+  const table = rows.map(({kind, sale}) => {
+    const receipt = esc(sale.receiptNo);
+    const action = kind === 'food' ? `data-food-receipt="${esc(sale.id)}"`
+      : `data-action="receipt" data-id="${esc(sale.id)}"`;
+    const label = showReceipts ? `<button class="link-button" ${action}>${receipt}</button>` : receipt;
+    const items = (sale.items || []).map(item => item.name).join(', ');
+    return `<tr><td>${label}<br><small>${esc(humanDate(sale.createdAt))}</small></td>
+      <td>${kind === 'food' ? 'F&B' : 'Service'}<br><small>${esc(items)}</small></td>
+      <td>${esc(sale.payment)}</td><td>${php(sale.total)}</td><td>${saleSyncBadge(sale, kind)}</td></tr>`;
+  }).join('');
+  return `<div class="metrics">${metrics.map(([label, value]) =>
+    `<div class="metric"><span>${label}</span><strong>${value}</strong></div>`).join('')}</div>` +
+    (table ? `<div class="table-scroll"><table><thead><tr><th>Receipt</th><th>Sale</th>
+      <th>Payment</th><th>Total</th><th>Status</th></tr></thead><tbody>${table}</tbody></table></div>`
+      : '<div class="empty">No sales recorded on this device for this period.</div>');
+}
+
+function renderReports() {
+  return head('Daily Sales Report', 'Sales recorded on this device by Manila business date.') +
+    `<div class="toolbar"><div class="field" style="max-width:270px">
+      <label for="reportStart">From</label><input id="reportStart" type="date" value="${esc(reportStart)}">
+    </div><div class="field" style="max-width:270px">
+      <label for="reportDate">To</label><input id="reportDate" type="date" value="${esc(reportDate)}">
+    </div><button class="btn" data-action="csv">Export service transactions CSV</button></div>` +
+    dailySalesPanel(reportStart, true, reportDate);
+}
 function renderSettings(){return head('Settings & Backup','Back up local records and manage the Google Sheet menu.')+`<div class="stack"><section class="panel"><div class="ptitle">Official AAS Branding</div><div class="twocol"><div class="logobox"><img width="130" height="130" src="${logo}" alt="Official AAS circular logo"></div><div><b>AESTHETIC AUTO SPA</b><p class="help">Official AAS logo cropped from your uploaded service menu. Black, white and gold color scheme.</p><p class="status">The menu syncs when the Google Sheet endpoint is reachable.</p></div></div></section><section class="panel"><div class="ptitle">Local Data Backups</div><p class="help">Browser data may be lost if browsing data is cleared or the app is opened in a different browser. Export a backup regularly.</p><div class="buttons"><button class="btn gold" data-action="backup">Download full JSON backup</button><button class="btn" data-action="csv">Export transactions CSV</button><button class="btn" data-action="restore">Restore backup</button><input id="restoreFile" class="fileinput" type="file" accept="application/json,.json"></div><p class="smallprint">A restored backup replaces this device's current demo records after confirmation.</p></section><section class="panel"><div class="ptitle">Wash Packages & Prices</div><button class="btn" data-action="ownerMenu">Owner Control Center</button><div class="table-scroll"><table><thead><tr><th>Service</th>${Object.values(types).map(x=>`<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${packages.map(p=>`<tr><td>${esc(p.name)}</td>${Object.keys(types).map(k=>`<td>${price(p,k)==null?'—':php(price(p,k))}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="help">Google Sheet menu prices.</p></section></div>`}
 function download(filename,content,type){const blob=new Blob([content],{type}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function csv(){const headers=['receipt_no','date','customer','phone','plate','vehicle','vehicle_class','services','total','payment','notes'];let rows=db.sales.map(s=>[s.receiptNo,s.createdAt,s.customerName,s.phone,s.plate,s.model,types[s.vehicleType],s.items.map(x=>x.name+' '+x.amount).join(' / '),s.total,s.payment,s.notes]);let quoted=(r)=>r.map(x=>'"'+String(x??'').replaceAll('"','""')+'"').join(',');download('AAS_ONE_POS_transactions_'+localDate(new Date())+'.csv',[headers,...rows].map(quoted).join('\r\n'),'text/csv;charset=utf-8')}
 function resetCart(){cart={customerId:null,customerName:'',phone:'',vehicleId:null,plate:'',model:'',type:'',packageId:'daily',addons:{},payment:'Cash',tendered:'',reference:'',notes:''};render()}
 document.addEventListener('click',ev=>{const b=ev.target.closest('[data-tab],[data-action]');if(!b)return;if(b.dataset.tab){setTab(b.dataset.tab);return}let a=b.dataset.action,id=b.dataset.id;if(a==='pickcustomer')pickCustomer(id);else if(a==='pickvehicle')pickVehicle(id);else if(a==='package')setPackage(id);else if(a==='addon')toggleAddon(id);else if(a==='payment'){cart.payment=b.dataset.method;setCartBody()}else if(a==='newcustomer'){cart.customerId=null;cart.customerName='';cart.phone='';render()}else if(a==='checkout')completeSale();else if(a==='clear'){if(confirm('Reset this unsaved checkout?'))resetCart()}else if(a==='close'){document.getElementById('dialog').innerHTML='';showReceipt=null}else if(a==='print')window.print();else if(a==='receipt'){const s=db.sales.find(x=>x.id===id);if(s)receiptModal(s)}else if(a==='gotoCheckout')setTab('checkout');else if(a==='revisit'){cart.customerId=id;let c=db.customers.find(c=>c.id===id);cart.customerName=c?.name||'';cart.phone=c?.phone||'';cart.plate='';cart.model='';cart.type='';cart.vehicleId=null;cart.addons={};serviceExplicit=false;setTab('checkout')}else if(a==='openCustomer'){customerExpanded=customerExpanded===id?null:id;render()}else if(a==='backup')download('AAS_ONE_POS_backup_'+localDate(new Date())+'.json',JSON.stringify(db,null,2),'application/json');else if(a==='csv')csv();else if(a==='restore')document.getElementById('restoreFile').click()});
 document.addEventListener('input',ev=>{let e=ev.target;if(e.id==='customerName'){cart.customerName=e.value;cart.customerId=null;customerSuggestions()}if(e.id==='customerPhone'){cart.phone=e.value}if(e.id==='plate'){cart.plate=e.value;cart.vehicleId=null;vehicleSuggestions()}if(e.id==='model'){cart.model=e.value}if(e.id==='tendered'){cart.tendered=e.value;let p=e.selectionStart;setCartBody();let input=document.getElementById('tendered');if(input){input.focus();try{input.setSelectionRange(p,p)}catch(_){}}}if(e.id==='reference'){cart.reference=e.value}if(e.id==='notes'){cart.notes=e.value}if(e.id==='customerSearch'){customerFilter=e.value;document.getElementById('customerResults').innerHTML=customerCards(db.customers.filter(c=>norm(c.name).includes(norm(customerFilter))||String(c.phone||'').includes(customerFilter)).sort((a,b)=>a.name.localeCompare(b.name)))}if(e.id==='transactionSearch'){transactionFilter=e.value;document.getElementById('txnResults').innerHTML=transactionsTable(db.sales.filter(s=>[s.receiptNo,s.customerName,s.plate,s.model].some(x=>norm(x).includes(norm(transactionFilter)))).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)))}});
-document.addEventListener('change',async ev=>{const e=ev.target;if(e.id==='model'){cart.type=classForModel(cart.model);cart.addons={};cart.approvals={};serviceExplicit=false;pendingTicketId=uid();render()}if(e.id==='reportDate'){reportDate=e.value;render()}if(e.id==='restoreFile'){const f=e.files?.[0];if(!f)return;try{const candidate=JSON.parse(await f.text());if(!candidate||!Array.isArray(candidate.customers)||!Array.isArray(candidate.vehicles)||!Array.isArray(candidate.sales))throw Error('Invalid AAS backup format');if(!confirm(`Restore this backup (${candidate.sales.length} transactions)? This replaces the current local records on this browser.`))return;db={...blank(),...candidate};if(!persist())return;customerFilter='';transactionFilter='';customerExpanded=null;resetCart();alert('Backup restored successfully.')}catch(error){alert('Could not restore backup: '+error.message)}finally{e.value=''}}});
+document.addEventListener('change',async ev=>{const e=ev.target;if(e.id==='model'){cart.type=classForModel(cart.model);cart.addons={};cart.approvals={};serviceExplicit=false;pendingTicketId=uid();render()}if(e.id==='reportDate'){reportDate=e.value;render()}if(e.id==='reportStart'){reportStart=e.value;render()}if(e.id==='restoreFile'){const f=e.files?.[0];if(!f)return;try{const candidate=JSON.parse(await f.text());if(!candidate||!Array.isArray(candidate.customers)||!Array.isArray(candidate.vehicles)||!Array.isArray(candidate.sales))throw Error('Invalid AAS backup format');if(!confirm(`Restore this backup (${candidate.sales.length} transactions)? This replaces the current local records on this browser.`))return;db={...blank(),...candidate};if(!persist())return;customerFilter='';transactionFilter='';customerExpanded=null;resetCart();alert('Backup restored successfully.')}catch(error){alert('Could not restore backup: '+error.message)}finally{e.value=''}}});
 
 // AAS ONE POS V2: local demonstration of service tickets and owner monitoring.
 // Real anti-tamper security requires authenticated accounts and a server-side audit log.
@@ -703,6 +782,19 @@ function updateQueueStatus() {
   node.textContent = (pairing ? pairing.label : 'Cashier device not paired') + ' · ' +
     queued().length + ' waiting to sync · ' + review + ' for review' +
     (queueMessage ? ' · ' + queueMessage : '');
+  const badges = document.querySelectorAll('[data-sale-state]');
+  if (!badges.length) return;
+  const salesByKind = {
+    service: new Map(records('service').map(sale => [String(sale.id), sale])),
+    food: new Map(records('food').map(sale => [String(sale.id), sale]))
+  };
+  for (const badge of badges) {
+    const sale = salesByKind[badge.dataset.saleState]?.get(badge.dataset.saleId);
+    if (sale) {
+      const label = saleSyncLabel(sale);
+      if (badge.textContent !== label) badge.textContent = label;
+    }
+  }
 }
 
 async function drainQueue() {
@@ -1457,32 +1549,138 @@ function signInScreen() {
       saveCashierSession();
       tab=access.role==='owner' && pairing?.endpoint!==endpoint ? 'settings' : 'checkout';
       render();
-      if (access.role==='cfo') await loadFinance();
-      else if (pairing?.endpoint===endpoint) {void syncMenu().finally(()=>void drainQueue());}   // 1.0.10: background, POS already showing
+      if (pairing?.endpoint===endpoint) {void syncMenu().finally(()=>void drainQueue());}   // 1.0.10: background, POS already showing
     } catch (error) {status.textContent=error.message;}
     finally {submit.disabled=false;}
   };
 }
 
-function manilaDay() {
-  const values=new Intl.DateTimeFormat('en',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'})
-    .formatToParts(new Date());
-  const get=type=>values.find(part=>part.type===type).value;
-  return get('year')+'-'+get('month')+'-'+get('day');
+let financeStart = manilaDay();
+let financeDay = financeStart;
+let financeRequest = 0;
+
+function financeScreen() {
+  const main = document.getElementById('content');
+  main.innerHTML = head('Sales Report', 'Sales posted by all connected AAS cashier devices.') +
+    `<form class="panel stack" id="financeForm">
+      <div class="toolbar">
+        <label>From <input type="date" name="start" required value="${esc(financeStart)}"></label>
+        <label>To <input type="date" name="day" required value="${esc(financeDay)}"></label>
+        <button class="btn" type="button" id="financeToday">Today</button>
+        <button class="btn" type="button" id="financeMonth">This month</button>
+        <button class="btn gold">View sales</button>
+      </div>
+      <div class="toolbar">
+        <label>Week ending Saturday <input type="date" name="saturday"></label>
+        <button class="btn" type="button" id="financeWeek">View incentives</button>
+      </div>
+    </form>
+    <section class="panel" id="financeLocal"><h2>Sales on this device</h2>${dailySalesPanel(financeStart, false, financeDay)}</section>
+    <section class="panel" id="financeResults" aria-live="polite"></section>`;
+  const form = main.querySelector('#financeForm');
+  form.onsubmit = event => {
+    event.preventDefault();
+    financeStart = form.elements.start.value;
+    financeDay = form.elements.day.value;
+    main.querySelector('#financeLocal').innerHTML = '<h2>Sales on this device</h2>' + dailySalesPanel(financeStart, false, financeDay);
+    void loadFinance();
+  };
+  for (const [id, month] of [['financeToday', false], ['financeMonth', true]]) {
+    main.querySelector('#' + id).onclick = () => {
+      const today = manilaDay();
+      form.elements.start.value = month ? today.slice(0, 7) + '-01' : today;
+      form.elements.day.value = today;
+      form.requestSubmit();
+    };
+  }
+  main.querySelector('#financeWeek').onclick = () => loadFinance(form.elements.saturday.value, true);
+  void loadFinance();
 }
 
-let financeDay=manilaDay();
-function financeScreen() {
-  const main=document.getElementById('content');
-  main.innerHTML=`<h1>Finance · ${esc(access.name)}</h1><form class="panel stack" id="financeForm">
-    <label>Sales date <input type="date" name="day" required value="${financeDay}"></label>
-    <button class="btn gold">View sales</button>
-    <label>Week ending Saturday <input type="date" name="saturday"></label>
-    <button class="btn" type="button" id="financeWeek">View incentives</button></form>
-    <section class="panel" id="financeResults" role="status"></section>`;
-  const form=main.querySelector('#financeForm');
-  form.onsubmit=event=>{event.preventDefault();financeDay=form.elements.day.value;void loadFinance();};
-  main.querySelector('#financeWeek').onclick=()=>loadFinance(form.elements.saturday.value,true);
+function financeSaleType(row) {
+  if (row.kind === 'food') return 'F&B';
+  return row.kind === 'service' ? 'Service' : 'Unspecified';
+}
+
+function financeSaleStatus(row) {
+  if (row.status === 'POSTED') return 'Posted';
+  if (row.status === 'VOIDED') return 'Voided';
+  return 'For review';
+}
+
+function showFinanceSales(target, sales, start, end, legacy) {
+  const totals = {service:0, food:0, unspecified:0, count:0};
+  const paymentTotals = new Map();
+  for (const row of sales) {
+    if (row.status !== 'POSTED') continue;
+    const cents = Math.round(row.amount * 100);
+    const kind = row.kind === 'food' || row.kind === 'service' ? row.kind : 'unspecified';
+    totals[kind] += cents;
+    totals.count++;
+    const method = row.method || 'Unspecified';
+    paymentTotals.set(method, (paymentTotals.get(method) || 0) + cents);
+  }
+
+  const metrics = [
+    ['Total posted sales', php((totals.service + totals.food + totals.unspecified) / 100)],
+    ['Service sales', php(totals.service / 100)],
+    ['F&B sales', php(totals.food / 100)],
+    ['Posted receipts', totals.count]
+  ];
+  const period = start === end ? start : start + ' to ' + end;
+  target.innerHTML = `<h2>All devices · ${esc(period)}</h2>
+    ${legacy ? '<p class="note">This server provides posted sales for one day at a time.</p>' : ''}
+    <div class="metrics">${metrics.map(([label, value]) =>
+      `<div class="metric"><span>${label}</span><strong>${value}</strong></div>`).join('')}</div>
+    <h3>Payment breakdown</h3>
+    ${paymentTotals.size ? [...paymentTotals].map(([method, cents]) =>
+      `<div class="line"><span>${esc(method)}</span><strong>${php(cents / 100)}</strong></div>`).join('')
+      : '<p class="note">No posted payments for this period.</p>'}
+    <div class="toolbar"><h3>Sales transactions</h3>
+      <button class="btn" type="button" id="financeCsv" ${sales.length ? '' : 'disabled'}>Export CSV</button></div>
+    ${sales.length ? `<div class="table-scroll"><table><thead><tr><th>Date</th><th>Receipt</th><th>Category</th>
+      <th>Payment</th><th>Staff</th><th>Amount</th><th>Status</th><th>Proof</th></tr></thead><tbody>${sales.map(row =>
+      `<tr><td>${esc(row.day)}</td><td>${esc(row.receipt)}</td><td>${financeSaleType(row)}</td>
+      <td>${esc(row.method)}</td><td>${esc(row.staff)}</td><td>${row.amount == null ? '—' : php(row.amount)}</td>
+      <td>${financeSaleStatus(row)}</td><td>${proofLink(row.proof) ?
+        `<a href="${esc(row.proof)}" target="_blank" rel="noopener noreferrer">View proof</a>` : '—'}</td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">No sales found for this period.</div>'}`;
+
+  target.querySelector('#financeCsv').onclick = () => {
+    const header = ['date','receipt','category','payment','staff','amount_php','status'];
+    const rows = sales.map(row => [row.day, row.receipt, financeSaleType(row), row.method,
+      row.staff, row.amount, financeSaleStatus(row)]);
+    const cell = value => {
+      let text = String(value ?? '');
+      if (typeof value === 'string' && /^[\t\r\n ]*[=+\-@]|^[\t\r\n]/.test(text)) text = "'" + text;
+      return '"' + text.replaceAll('"', '""') + '"';
+    };
+    download('AAS_Sales_' + start + '_to_' + end + '.csv',
+      [header, ...rows].map(row => row.map(cell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+  };
+}
+
+async function loadFinanceSales(target, request) {
+  const start = financeStart;
+  const end = financeDay;
+  if (!start || !end || start > end) throw Error('Choose a valid date range.');
+  let sales;
+  let legacy = /^https:\/\/script\.google\.com\//i.test(accessEndpoint);
+  if (!legacy) {
+    try {
+      ({sales} = await menuRequest({action:'salesReport', ...accessFields(), start, end}, accessEndpoint));
+      if (!Array.isArray(sales)) throw Error('Sales report response unavailable.');
+    } catch (error) {
+      if (!/unknown action|not supported|response unavailable/i.test(error.message)) throw error;
+      legacy = true;
+    }
+  }
+  if (legacy) {
+    if (start !== end) throw Error('Date ranges require the updated AAS server. Choose one date for this server.');
+    ({sales} = await menuRequest({action:'financeView', ...accessFields(), day:end}, accessEndpoint));
+    sales = sales.map(row => ({...row, day:end, status:'POSTED'}));
+  }
+  if (request === financeRequest && target.isConnected) showFinanceSales(target, sales, start, end, legacy);
 }
 
 // Payment proof links: Google Drive (Apps Script) or the AAS server's own signed /proofs/ link.
@@ -1492,13 +1690,16 @@ function proofLink(url) {
     return u.protocol === 'https:' && u.origin === server.origin && u.pathname.startsWith('/proofs/'); } catch { return false; }
 }
 
-async function loadFinance(saturday,weekly=false) {
-  const target=document.getElementById('financeResults');
-  target.textContent='Loading…';
+async function loadFinance(saturday, weekly = false) {
+  const target = document.getElementById('financeResults');
+  if (!target) return;
+  const request = ++financeRequest;
+  target.textContent = weekly ? 'Loading incentives…' : 'Loading posted sales…';
   try {
     if (weekly) {
       if (!saturday) throw Error('Choose a Saturday.');
       const report=await menuRequest({action:'financeIncentives',...accessFields(),saturday},accessEndpoint);
+      if (request !== financeRequest || !target.isConnected) return;
       const totals=new Map();
       for (const row of report.details) {
         const worker=totals.get(row.washerId) || {name:row.washer,cents:0};
@@ -1508,13 +1709,11 @@ async function loadFinance(saturday,weekly=false) {
       target.innerHTML=`<h2>Saturday incentives</h2><p>${esc(report.start)} to ${esc(report.saturday)}</p>`+
         ([...totals.values()].map(row=>`<p>${esc(row.name)} · ${php(row.cents/100)}</p>`).join('') || '<p>No eligible posted services.</p>');
     } else {
-      const {sales}=await menuRequest({action:'financeView',...accessFields(),day:financeDay},accessEndpoint);
-      const total=sales.reduce((sum,row)=>sum+Math.round(row.amount*100),0)/100;
-      target.innerHTML=`<h2>Posted sales · ${php(total)}</h2>`+
-        (sales.map(row=>`<p>${esc(row.receipt)} · ${esc(row.method)} · ${php(row.amount)} · ${esc(row.staff)}
-        ${proofLink(row.proof)?`<a href="${esc(row.proof)}" target="_blank" rel="noopener noreferrer">View proof</a>`:''}</p>`).join('') || '<p>No posted sales for this date.</p>');
+      await loadFinanceSales(target, request);
     }
-  } catch (error) {target.textContent=error.message;}
+  } catch (error) {
+    if (request === financeRequest && target.isConnected) target.textContent = error.message;
+  }
 }
 
 /* 1.0.12: Owner-only staff access. Opening Staff Access asks for the CURRENT Owner PIN every time (the PIN
@@ -1603,6 +1802,7 @@ render=function(){
   document.getElementById('staffSignOut').hidden=!access;
   document.getElementById('staffAccounts').hidden=!owner;
   if (!access) {signInScreen();return;}
+  if (!owner && access.role !== 'cfo' && tab === 'finance') tab = 'checkout';
   if (!owner && ['settings','audit','reports'].includes(tab)) tab='checkout';   // 1.0.12: owner-only screens
   if (access.role==='cfo' || tab==='finance') {financeScreen();return;}
   accessRender();
