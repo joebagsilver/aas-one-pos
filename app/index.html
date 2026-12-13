@@ -232,7 +232,7 @@ return head('New Checkout','Pick customer and vehicle → tap wash and add-ons �
 <section class="panel"><div class="ptitle">4. Add-on services <span>OPTIONAL</span></div><p class="note">Starting prices can be adjusted where the Owner has configured a range.</p>${[...new Set(addons.map(a=>a.group))].map(group=>`<div class="group-name">${esc(group)}</div><div class="services">${addons.filter(a=>a.group===group).map(a=>{let isIncluded=included().includes(a.id),selected=cart.addons[a.id]!==undefined&&!isIncluded,aprice=selected?cart.addons[a.id]:price(a,cart.type);return `<button class="addon ${selected?'on':''} ${isIncluded?'included':''}" data-action="addon" data-id="${a.id}" ${isIncluded||aprice==null?'disabled':''} aria-pressed="${selected}"><strong>${esc(a.name)} ${selected?'✓':''}</strong><small>${isIncluded?'Already included in selected package':a.starts?'Starting price':(aprice==null?'Price not listed for this vehicle':'Menu price')}</small><span class="cost">${isIncluded?'INCLUDED':aprice==null?'Unavailable':`${a.starts?'From ':''}${php(aprice)}`}</span></button>`}).join('')}</div>`).join('')}</section>
 <section class="panel"><div class="ptitle">5. Job notes <span>OPTIONAL</span></div><div class="field"><label for="notes">Additional information</label><textarea id="notes" placeholder="Special instructions, condition, service details...">${esc(cart.notes)}</textarea></div></section>
 </div><aside class="cart"><div id="cartBody">${renderCart()}</div></aside></div>`}
-function renderCart(){let list=items();let t=total();let tender=Number(cart.tendered);return `<div class="ptitle">Current order <span>LIVE TOTAL</span></div><p class="note">${esc(types[cart.type])}</p><div class="sepline"></div><div class="cartlist">${list.map(v=>`<div class="line"><span>${esc(v.name)}<small>${esc(v.kind)}</small></span><b>${php(v.amount)}</b></div>`).join('')}</div><div class="sepline"></div><div class="total"><span>TOTAL</span><strong>${php(t)}</strong></div><div class="sepline"></div><div class="ptitle">Payment <span>MANUAL RECORD</span></div><div class="payment">${['Cash','GCash','Maya','Card'].map(m=>`<button data-action="payment" data-method="${m}" class="${cart.payment===m?'active':''}" aria-pressed="${cart.payment===m}">${m}</button>`).join('')}</div>${cart.payment==='Cash'?`<div class="field"><label for="tendered">Cash received (₱)</label><input id="tendered" type="number" min="0" step="0.01" placeholder="Enter amount" value="${esc(cart.tendered)}"></div><div class="line" style="margin-top:11px"><span>Change</span><b>${php(Math.max(0,tender-t))}</b></div>`:`<div class="field"><label for="reference">${esc(cart.payment)} reference (optional)</label><input id="reference" placeholder="Payment reference number" value="${esc(cart.reference)}"></div>`}
+function renderCart(){let list=items();let t=total();let tender=Number(cart.tendered);return `<div class="ptitle">Current order <span>LIVE TOTAL</span></div><p class="note">${esc(types[cart.type])}</p><div class="sepline"></div><div class="cartlist">${list.map(v=>`<div class="line"><span>${esc(v.name)}<small>${esc(v.kind)}</small></span><b>${php(v.amount)}</b></div>`).join('')}</div><div class="sepline"></div><div class="total"><span>TOTAL</span><strong>${php(t)}</strong></div><div class="sepline"></div><div class="ptitle">Payment <span>MANUAL RECORD</span></div><div class="payment">${METHODS.map(m=>`<button data-action="payment" data-method="${m}" class="${cart.payment===m?'active':''}" aria-pressed="${cart.payment===m}">${m}</button>`).join('')}</div>${cart.payment==='Cash'?`<div class="field"><label for="tendered">Cash received (₱)</label><input id="tendered" type="number" min="0" step="0.01" placeholder="Enter amount" value="${esc(cart.tendered)}"></div><div class="line" style="margin-top:11px"><span>Change</span><b>${php(Math.max(0,tender-t))}</b></div>`:`<div class="field"><label for="reference">${esc(cart.payment)} reference (optional)</label><input id="reference" placeholder="Payment reference number" value="${esc(cart.reference)}"></div>`}
 <div class="sepline"></div><button class="btn gold block" data-action="checkout">✓ Complete Sale & Receipt</button><button class="btn block" data-action="clear" style="margin-top:8px">Reset current checkout</button><p class="smallprint">Recording a sale does not collect a digital payment. This prints a transaction record, not a BIR official invoice/receipt. Records sync to the sales ledger when connected.</p>`}
 function setCartBody(){let root=document.getElementById('cartBody');if(root)root.innerHTML=renderCart()}
 function customerSuggestions(){const place=document.getElementById('customerSuggestions');if(!place)return;const query=norm(cart.customerName);if(!query){place.innerHTML='';return}const matches=db.customers.filter(c=>norm(c.name).includes(query)||(c.phone&&String(c.phone).includes(query))).slice(0,5);place.innerHTML=cart.customerId?'':matches.map(c=>`<button data-action="pickcustomer" data-id="${esc(c.id)}">👤 ${esc(c.name)} ${c.phone?'· '+esc(c.phone):''}</button>`).join('')}
@@ -249,7 +249,7 @@ function toggleAddon(id){
   }else cart.addons[id]=entry.starts?(entry.min??base):base;
   render();
 }
-function completeSale(){if(!ensureCashier())return;if(!cart.customerName.trim()){alert('Enter the customer name first.');document.getElementById('customerName')?.focus();return}if(!cart.plate.trim()){alert('Enter the vehicle plate number or temporary vehicle ID.');document.getElementById('plate')?.focus();return}if(!items().length){alert('Select a wash package.');return}
+function completeSale(){if(!ensureCashier())return;if(!METHODS.includes(cart.payment)){alert('Choose Cash, GCash, Maya, or Card.');return;}if(!cart.customerName.trim()){alert('Enter the customer name first.');document.getElementById('customerName')?.focus();return}if(!cart.plate.trim()){alert('Enter the vehicle plate number or temporary vehicle ID.');document.getElementById('plate')?.focus();return}if(!items().length){alert('Select a wash package.');return}
 let name=cart.customerName.trim(),phone=cart.phone.trim();let existing=db.customers.filter(c=>norm(c.name)===norm(name));let customer=cart.customerId?db.customers.find(c=>c.id===cart.customerId):null;
 if(!customer&&existing.length){let same=existing.find(c=>phone&&c.phone&&norm(c.phone)===norm(phone));if(same){customer=same}else if(phone&&existing.every(c=>c.phone&&norm(c.phone)!==norm(phone))){if(!confirm('This name already exists with a different mobile number. Create a separate customer profile?'))return}else{alert('A customer with this name already exists. Please choose the correct profile in the suggestions. If this is a different person, add a distinguishing mobile number.');document.getElementById('customerName')?.focus();return}}
 let t=total(),tender=Number(cart.tendered);if(cart.payment==='Cash'&&(!cart.tendered.trim()||!Number.isFinite(tender)||tender<t)){alert(`Cash received must be at least ${php(t)}.`);return}
@@ -259,7 +259,20 @@ let plate=cart.plate.toUpperCase().trim(),vehicle=cart.vehicleId?db.vehicles.fin
 if(!vehicle){vehicle={id:uid(),plate,model:cart.model.trim(),type:cart.type,createdAt:new Date().toISOString()};db.vehicles.push(vehicle)}else{if(cart.model.trim())vehicle.model=cart.model.trim();vehicle.type=cart.type}
 const ticket=currentTicket();
 const saleId=uid();
-const rec={id:saleId,queued:true,menuVersion:ticket.menuVersion,ticketId:ticket.id,ticketNo:ticket.ticketNo,cashier:actingStaff,receiptNo:makeReceiptNo('SER',saleId),createdAt:new Date().toISOString(),customerId:customer.id,vehicleId:vehicle.id,customerName:customer.name,phone:customer.phone||'',plate:vehicle.plate,model:ticket.draft.model,vehicleType:ticket.draft.type,items:items(),total:t,payment:cart.payment,tendered:cart.payment==='Cash'?tender:null,change:cart.payment==='Cash'?Number((tender-t).toFixed(2)):null,reference:cart.payment==='Cash'?'':cart.reference.trim(),notes:cart.notes.trim(),work:ticket.work ? {...ticket.work,doneAt:ticket.doneAt} : undefined};db.sales.push(rec);
+const paidAt = new Date().toISOString();
+if (!ticket.doneAt) {
+  ticket.doneAt = paidAt;
+  trace('SERVICE_DONE', ticket, 'Completed at payment');
+  if (ticket.menuVersion && ticket.draft.packageId) {
+    db.operations ??= {};
+    db.operations.washCompletion ??= [];
+    db.operations.washCompletion.push({
+      id:ticket.id, queued:true, menuVersion:ticket.menuVersion, createdAt:paidAt,
+      ticketNo:ticket.ticketNo, washId:ticket.draft.packageId, cashier:ticket.cashier
+    });
+  }
+}
+const rec={id:saleId,queued:true,menuVersion:ticket.menuVersion,ticketId:ticket.id,ticketNo:ticket.ticketNo,cashier:actingStaff,receiptNo:makeReceiptNo('SER',saleId),createdAt:paidAt,customerId:customer.id,vehicleId:vehicle.id,customerName:customer.name,phone:customer.phone||'',plate:vehicle.plate,model:ticket.draft.model,vehicleType:ticket.draft.type,items:items(),total:t,payment:cart.payment,tendered:cart.payment==='Cash'?tender:null,change:cart.payment==='Cash'?Number((tender-t).toFixed(2)):null,reference:cart.payment==='Cash'?'':cart.reference.trim(),notes:cart.notes.trim(),work:ticket.work ? {...ticket.work,doneAt:ticket.doneAt} : undefined};db.sales.push(rec);
 ticket.status='PAID';ticket.paidAt=rec.createdAt;ticket.saleId=rec.id;
 trace('PAYMENT_RECORDED',ticket,rec.receiptNo);
 if(!persist()){
@@ -414,7 +427,7 @@ renderCart=function(){let base=originalCart();if(!activeTicketId){base=adjustmen
 setPackage=function(id){serviceExplicit=true;originalSetPackage(id)};
 resetCart=function(){activeTicketId=null;serviceExplicit=false;originalResetCart();};
 completeSale=function(){const ticket=currentTicket();if(!ticket||ticket.status!=='OPEN'){alert('An OPEN service ticket must be created at check-in before payment.');return;}
-if(ticket.work && !ticket.doneAt){alert('Assign the washers and mark service done before payment.');return;}
+if(ticket.work && !ticket.work.staff?.length){openAssignment(ticket);return;}
 if(JSON.stringify(items())!==JSON.stringify(ticket.items)||total()!==ticket.amount||normPlate(cart.plate)!==normPlate(ticket.draft.plate)||norm(cart.customerName)!==norm(ticket.draft.customerName)){alert('Service ticket is locked. Do not edit the wash package or amount after check-in. In production, request an owner-authorized correction.');return;}
 const before=db.sales.length;
 originalCompleteSale();
@@ -950,6 +963,10 @@ function foodPaymentFields() {
 
 function finishFood() {
   if (!ensureCashier()) return;
+  if (!METHODS.includes(foodDraft.payment)) {
+    alert('Choose Cash, GCash, Maya, or Card.');
+    return;
+  }
   const items = currentFood(), total = foodTotal(items);
   const cash = foodDraft.payment === 'Cash', tendered = cash ? Number(foodDraft.tendered) : null;
   if (!items.length || !money(total) || (cash && (!foodDraft.tendered || !money(tendered) || tendered<total))) {
@@ -1319,31 +1336,21 @@ function workControls(ticket) {
   if (!ticket.work) return '';
   const staff = ticket.work.staff;
   const label = staff.length ? `${staff.length} assigned · ${staff.map(person=>person.name).join(', ')}` : 'Unassigned';
-  return `<p>${esc(label)} ${ticket.doneAt?'· Service Done':''}</p>` +
+  return `<p>${esc(label)} ${ticket.doneAt?'· Wash complete':''}</p>` +
     (ticket.status==='OPEN' && !ticket.doneAt ?
-      `<div class="buttons"><button class="btn" data-assign="${esc(ticket.id)}">Assign washers</button>
-      ${staff.length?`<button class="btn gold" data-service-done="${esc(ticket.id)}">Mark Service Done</button>`:''}</div>` : '');
+      `<div class="buttons"><button class="btn" data-assign="${esc(ticket.id)}">Assign washers</button></div>` : '');
 }
 
-function saveWork(ticket, changes, event) {
-  const before = {...ticket};
-  Object.assign(ticket,changes);
-  trace(event,ticket,ticket.work.staff.map(person=>person.name).join(', '));
-  if (event==='SERVICE_DONE') {
-    db.operations ??= {};
-    db.operations.washCompletion ??= [];
-    db.operations.washCompletion.push({id:ticket.id,queued:true,menuVersion:ticket.menuVersion,
-      createdAt:ticket.doneAt,ticketNo:ticket.ticketNo,washId:ticket.draft.packageId,cashier:ticket.cashier});
-  }
+function saveAssignment(ticket, work) {
+  const previousWork = ticket.work;
+  ticket.work = work;
+  trace('WASHERS_ASSIGNED', ticket, work.staff.map(person=>person.name).join(', '));
   if (!persist()) {
-    if (event==='SERVICE_DONE') db.operations.washCompletion.pop();
-    Object.assign(ticket,before);
-    if (!before.doneAt) delete ticket.doneAt;
+    ticket.work = previousWork;
     db.audit.pop();
     return false;
   }
   render();
-  if (event==='SERVICE_DONE') void drainQueue();
   return true;
 }
 
@@ -1397,7 +1404,7 @@ function openAssignment(ticket) {
       }
     }
     const save = (splitProof)=>{
-      if (saveWork(ticket,{work:{...ticket.work,staff:all,lines,splitProof}},'WASHERS_ASSIGNED')) showTicket(ticket);
+      if (saveAssignment(ticket,{...ticket.work,staff:all,lines,splitProof})) showTicket(ticket);
     };
     if (!custom.checked) {save();return;}
     if (!onlineOwnerAction()) return;
@@ -1443,16 +1450,11 @@ function saturdayReport() {
 }
 
 document.addEventListener('click',event=>{
-  const button = event.target.closest('[data-assign],[data-service-done],[data-action=weeklyIncentives]');
+  const button = event.target.closest('[data-assign],[data-action=weeklyIncentives]');
   if (!button) return;
   if (button.dataset.action==='weeklyIncentives') {saturdayReport();return;}
-  const ticket = db.tickets.find(row=>row.id===(button.dataset.assign ?? button.dataset.serviceDone));
-  if (button.dataset.assign) openAssignment(ticket);
-  else if (ticket?.status==='OPEN' && ticket.work?.staff.length && !ticket.doneAt) {
-    if (confirm('Mark service done for '+ticket.draft.plate+'?')) {
-      saveWork(ticket,{doneAt:new Date().toISOString()},'SERVICE_DONE');
-    }
-  }
+  const ticket = db.tickets.find(row=>row.id===button.dataset.assign);
+  openAssignment(ticket);
 });
 
 document.addEventListener('click',async event=>{

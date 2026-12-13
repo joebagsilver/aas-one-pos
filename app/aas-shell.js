@@ -716,7 +716,7 @@
         var lines = ticket.items.map(function (item) { return { id: item.id, shares: shares.map(function (s) { return { id: s.id, bps: s.bps }; }) }; });
         var work = Object.assign({}, ticket.work, { staff: team, lines: lines });
         delete work.splitProof;
-        if (!saveWork(ticket, { work: work }, 'WASHERS_ASSIGNED')) return;
+        if (!saveAssignment(ticket, work)) return;
         close();
         if (onSaved) onSaved();
       };
@@ -750,7 +750,7 @@
           (who ? 'Change detailer' : 'Assign detailer') + '</button></div>' : '');
     };
 
-    // Receive Payment = service done + payment, one step.
+    // Prompt for a detailer only if the order has no assignment.
     var inner = window.completeSale;
     var wrapped = function () {
       var self = this, args = arguments;
@@ -760,7 +760,6 @@
         pickDetailer(ticket, function () { window.completeSale.apply(self, args); });
         return;
       }
-      if (!ticket.doneAt && !saveWork(ticket, { doneAt: new Date().toISOString() }, 'SERVICE_DONE')) return;
       return inner.apply(self, args);
     };
     wrapped.aasSimple = true;
@@ -950,7 +949,7 @@
     var afterPay = function () {
       var t = typeof currentTicket === 'function' ? currentTicket() : null;
       var out = pay.apply(this, arguments);
-      if (t && t.status === 'PAID') { tab = 'home'; render(); }
+      if (t && db.tickets.some(function (row) { return row.id === t.id && row.status === 'PAID'; })) { tab = 'home'; render(); }
       return out;
     };
     afterPay.aasSimple = afterPay.aasTab = true;
