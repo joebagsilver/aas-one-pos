@@ -1,0 +1,542 @@
+"""The POS actions. Each function is a port of the same-named part of backend/Code.gs."""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+from datetime import datetime, timedelta, timezone
+
+from . import auth, db
+from .auth import Denied
+from .rules import (Invalid, check_food, check_payment, check_work, js_round, js_stringify, menu_id,
+                    menu_text, money, parse_ms, safe_int, valid_order, validate_menu)
+
+KINDS = ("service", "food", "chemical", "washCompletion")
+LEDGERS = {"washCompletion": "Wash Completions", "service": "Auto Spa Sales", "food": "F&B Sales",
+           "chemical": "Chemical Mixing & Releases", "void": "Voids"}
+ID_RE = re.compile(r"[a-zA-Z0-9_-]{10,100}")
+TICKET_RE = re.compile(r"[a-zA-Z0-9_-]{10,80}")
+DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+PROOF_LIMIT = 10 * 1024 * 1024
+MANILA = timezone(timedelta(hours=8))  # no daylight saving
+
+
+class AppError(Exception):
+    """Shown to the cashier as {ok:false, error}."""
+
+
+def manila_day(iso: str) -> str:
+    ms = parse_ms(iso)
+    return datetime.fromtimestamp(ms / 1000, MANILA).strftime("%Y-%m-%d") if ms is not None else ""
+
+
+def iso_now() -> str:
+    return db.now_iso()
+
+
+# ---------------- Menu ----------------
+
+_menus: dict[int, dict] = {}
+
+
+def version_menu(conn, version):
+    if not safe_int(version) or version < 1:
+        return None
+    version = int(version)
+    if version not in _menus:
+        row = conn.execute("SELECT menu_json FROM menu_versions WHERE version=?", (version,)).fetchone()
+        if not row:
+            return None
+        _menus[version] = json.loads(row["menu_json"])
+    return _menus[version]
+
+
+def latest_version(conn) -> int:
+    row = conn.execute("SELECT MAX(version) v FROM menu_versions").fetchone()
+    return row["v"] or 0
+
+
+def latest_menu(conn):
+    menu = version_menu(conn, latest_version(conn))
+    if not menu:
+        raise AppError("The menu is not set up on the server yet.")
+    return menu
+
+
+def public_menu(menu):
+    active = {r["id"] for r in menu["services"] if r["active"]}
+    services = []
+    for r in menu["services"]:
+        if not r["active"]:
+            continue
+        row = {k: r[k] for k in ("id", "name", "category", "prices", "starts", "min", "max", "sort", "desc",
+                                 "group", "regularPrice", "incentiveRate", "usesShampoo") if k in r}
+        row["active"] = True
+        row["includes"] = [i for i in r["includes"] if i in active]
+        services.append(row)
+    return {"version": menu["version"], "updatedAt": menu["updatedAt"], "vehicleClasses": menu["vehicleClasses"],
+            "services": services,
+            "food": [{"id": f["id"], "name": f["name"], "price": f["price"], "active": f["active"]}
+                     for f in menu["food"] if f["active"]],
+            "chemicals": [], "staff": [], "publicView": True}
+
+
+def insert_menu(conn, menu):
+    conn.execute("INSERT INTO menu_versions(version,menu_json,created_at) VALUES(?,?,?)",
+                 (menu["version"], js_stringify(menu), menu["updatedAt"]))
+    db.outbox(conn, "menu", str(menu["version"]))
+
+
+def save_menu(conn, proposed, version):
+    old = latest_menu(conn)
+    if old["version"] != version:
+        raise AppError("The menu changed while you were editing. Reopen it and reapply your changes.")
+    if not isinstance(proposed, dict):
+        raise AppError("Invalid menu: vehicle classes")
+    try:
+        data = validate_menu({**proposed, "publicView": False})
+    except Invalid as e:
+        raise AppError(str(e))
+    if any(not any(n["id"] == r["id"] for n in data["services"]) for r in old["services"]):
+        raise AppError("Services cannot be deleted. Set active to false.")
+    previous = {r["id"]: r for r in old["food"]}
+    counted_at = iso_now()
+    food = []
+    for row in data["food"]:
+        prev = previous.get(row["id"])
+        fields = {k: v for k, v in row.items() if k not in ("stockReset", "stockCountedAt")}
+        fields["stockCountedAt"] = (counted_at if row.get("stockReset") is True or not prev
+                                    or prev.get("stock") != row.get("stock") else prev.get("stockCountedAt"))
+        if fields["stockCountedAt"] is None:
+            del fields["stockCountedAt"]
+        food.append(fields)
+    nxt = {"vehicleClasses": data["vehicleClasses"], "services": data["services"], "food": food,
+           "chemicals": data["chemicals"], "staff": data["staff"], "version": version + 1,
+           "updatedAt": iso_now()}
+    if len(js_stringify(nxt)) > 45000:  # one Google Sheet cell in the mirror
+        raise AppError("Menu exceeds the single-version storage limit.")
+    log = []
+    for key in ("vehicleClasses", "services", "food", "chemicals", "staff"):
+        index = (lambda v: v) if key == "vehicleClasses" else (lambda v: {r["id"]: r for r in v})
+        before, after = index(old[key]), index(nxt[key])
+        for i in dict.fromkeys([*before.keys(), *after.keys()]):
+            b, a = js_stringify(before.get(i)), js_stringify(after.get(i))
+            if b != a:
+                log.append((nxt["updatedAt"], nxt["version"], key + "/" + i, b, a))
+    if not log:
+        return old
+    insert_menu(conn, nxt)
+    for row in log:
+        cur = conn.execute("INSERT INTO menu_changes(at,version,item,old_value,new_value) VALUES(?,?,?,?,?)", row)
+        db.outbox(conn, "menuChange", str(cur.lastrowid))
+    return nxt
+
+
+# ---------------- Ledger events ----------------
+
+def ledger_row(conn, kind, event_id):
+    return conn.execute("SELECT * FROM events WHERE client_uuid=? AND kind=?", (event_id, kind)).fetchone()
+
+
+def check_receipt(conn, receipt):
+    menu = version_menu(conn, receipt.get("menuVersion"))
+    if not menu:
+        return {"ok": False, "reason": "Menu version unavailable"}
+    result = valid_order(menu, receipt.get("vehicleType"), receipt.get("items"), receipt.get("ticketId"),
+                         lambda v, tid, veh, line: auth.equal_text(line.get("approval"),
+                                                                   auth.approval(conn, v, tid, veh, line)))
+    total = receipt.get("total")
+    if result["ok"] and (not money(total) or abs(total - result["total"]) > 0.000001):
+        return {"ok": False, "reason": "Receipt total differs from validated items"}
+    return result
+
+
+def record_event(conn, event, actor, device_id):
+    if (not isinstance(event, dict) or event.get("kind") not in KINDS or not isinstance(event.get("id"), str)
+            or not ID_RE.fullmatch(event["id"]) or not isinstance(event.get("payload"), dict)
+            or parse_ms(event["payload"].get("createdAt")) is None):
+        return {"accepted": False, "error": "Invalid event"}
+    kind, data = event["kind"], event["payload"]
+    if data.get("id") != event["id"]:
+        return {"accepted": False, "error": "Event ID differs from record ID"}
+    raw = js_stringify(data)
+    if len(raw) > 40000:
+        return {"accepted": False, "error": "Record too large"}
+    digest = auth.digest_text(raw)
+    prior = conn.execute("SELECT kind,status,payload_digest,payload_json FROM events WHERE client_uuid=?",
+                         (event["id"],)).fetchone()
+    if prior:
+        same = prior["kind"] == kind and (prior["payload_digest"] == digest
+                                          or json.loads(prior["payload_json"]) == data)
+        return ({"accepted": True, "status": prior["status"]} if same else
+                {"accepted": False, "error": "Record ID is already in use with different data"})
+    menu = version_menu(conn, data.get("menuVersion"))
+    reason = "" if menu else "Menu version unavailable"
+    if not reason and kind == "service":
+        check = check_receipt(conn, data)
+        reason = (check_payment(data) or ("" if check["ok"] else check["reason"])
+                  or check_work(menu, data, lambda tid, shares, proof: auth.equal_text(
+                      proof, auth.washer_split_proof(conn, tid, shares))))
+    elif not reason and kind == "washCompletion":
+        wash = next((r for r in menu["services"] if r["id"] == data.get("washId")), None)
+        if not wash or wash["category"] != "wash" or not wash["active"] or not menu_text(data.get("ticketNo")):
+            reason = "Invalid completed wash"
+    elif not reason and kind == "food":
+        reason = check_payment(data) or check_food(menu, data)
+    elif not reason:
+        chem = next((r for r in menu["chemicals"] if r["id"] == data.get("chemicalId") and r["active"]), None)
+        staff = next((r for r in menu["staff"] if r["id"] == data.get("staffId") and r["active"]), None)
+        q = data.get("quantity")
+        if (not chem or data.get("chemicalName") != chem["name"] or data.get("unit") != chem["unit"] or not staff
+                or data.get("staffName") != staff["name"]
+                or data.get("operation") not in ("Stock In", "Mix", "Warehouse release") or not money(q) or q == 0):
+            reason = "Invalid chemical movement"
+    status = "REVIEW: " + reason if reason else "POSTED"
+    total = data.get("total")
+    conn.execute(
+        "INSERT INTO events(client_uuid,kind,received_at,device_time,business_day,device_id,receipt_no,ticket_no,"
+        "payment,amount_cents,quantity,menu_version,staff,status,payload_digest,payload_json) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (event["id"], kind, iso_now(), data["createdAt"], manila_day(data["createdAt"]), device_id,
+         str(data.get("receiptNo") or data.get("chemicalName") or ""),
+         str(data.get("ticketNo") or data.get("operation") or ""),
+         str(data.get("payment") or ""),
+         js_round(total * 100) if money(total) else None,
+         data.get("quantity") if money(data.get("quantity")) else None,
+         data["menuVersion"] if safe_int(data.get("menuVersion")) else None,
+         str((actor or {}).get("name") or data.get("cashier") or data.get("staffName") or ""),
+         status, digest, raw))
+    if kind == "food" and status == "POSTED":
+        for line in data["items"]:
+            conn.execute("INSERT INTO food_lines(client_uuid,item_id,qty,amount_cents,device_time) VALUES(?,?,?,?,?)",
+                         (event["id"], line["id"], int(line["qty"]), js_round(line["amount"] * 100),
+                          data["createdAt"]))
+    db.outbox(conn, kind, event["id"])
+    return {"accepted": True, "status": status}
+
+
+def voided(conn, kind, sale_id) -> bool:
+    return conn.execute("SELECT 1 FROM voids WHERE id=?", ("void-" + kind + "-" + sale_id,)).fetchone() is not None
+
+
+def record_void(conn, body):
+    sale_id, kind, reason = body.get("saleId"), body.get("kind"), body.get("reason")
+    if (kind not in ("service", "food") or not isinstance(sale_id, str) or not ID_RE.fullmatch(sale_id)
+            or not menu_text(reason) or len(reason.strip()) < 5):
+        raise AppError("Select a sale and enter a reason of at least five characters.")
+    original = ledger_row(conn, kind, sale_id)
+    if not original:
+        raise AppError("Wait for the sale to sync before voiding it.")
+    vid = "void-" + kind + "-" + sale_id
+    existing = conn.execute("SELECT voided_at FROM voids WHERE id=?", (vid,)).fetchone()
+    if existing:
+        return {"voidedAt": existing["voided_at"]}
+    now = iso_now()
+    amount = amount_value(original)
+    raw = js_stringify({"saleId": sale_id, "kind": kind, "reason": reason.strip(),
+                        "originalReceipt": original["receipt_no"], "amount": amount})
+    conn.execute("INSERT INTO voids(id,kind,sale_uuid,reason,voided_at,receipt_no,amount_cents,payment,menu_version,"
+                 "payload_digest,payload_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                 (vid, kind, sale_id, reason.strip(), now, original["receipt_no"], original["amount_cents"],
+                  original["payment"], original["menu_version"], auth.digest_text(raw), raw))
+    db.outbox(conn, "void", vid)
+    return {"voidedAt": now}
+
+
+def amount_value(row):
+    """The ledger's 'Amount PHP' cell: total ?? quantity ?? ''."""
+    data = json.loads(row["payload_json"])
+    v = data.get("total")
+    if v is None:
+        v = data.get("quantity")
+    return "" if v is None else v
+
+
+# ---------------- Ops, reports ----------------
+
+def food_balances(conn, menu):
+    balances = {r["id"]: {"id": r["id"], "stock": r["stock"], "lowStock": r["lowStock"],
+                          **({"stockCountedAt": r["stockCountedAt"]} if "stockCountedAt" in r else {})}
+                for r in menu["food"] if r["active"]}
+    counted = [b for b in balances.values() if b.get("stockCountedAt")]
+    if not counted:
+        return list(balances.values())
+    since = {b["id"]: parse_ms(b["stockCountedAt"]) for b in counted}
+    marks = ",".join("?" * len(since))
+    rows = conn.execute(
+        f"SELECT l.item_id, l.qty, l.device_time FROM food_lines l JOIN events e ON e.client_uuid=l.client_uuid "
+        f"WHERE l.item_id IN ({marks}) AND e.status='POSTED' "
+        f"AND NOT EXISTS (SELECT 1 FROM voids v WHERE v.id='void-food-'||e.client_uuid)", list(since)).fetchall()
+    for r in rows:
+        t = parse_ms(r["device_time"])
+        if since[r["item_id"]] is not None and t is not None and t >= since[r["item_id"]]:
+            balances[r["item_id"]]["stock"] -= r["qty"]
+    return list(balances.values())
+
+
+def ops_menu(conn):
+    menu = latest_menu(conn)
+    keys = ("id", "name", "containerSize", "unit", "dilution", "carsPerGallon", "variancePercent")
+    return {"version": menu["version"],
+            "staff": [{"id": s["id"], "name": s["name"], "role": s["role"]} for s in menu["staff"] if s["active"]],
+            "chemicals": [{k: c.get(k) for k in keys} for c in menu["chemicals"] if c["active"]],
+            "food": food_balances(conn, menu)}
+
+
+def weekly_incentives(conn, saturday):
+    try:
+        end = datetime.strptime(saturday, "%Y-%m-%d") if isinstance(saturday, str) and DAY_RE.fullmatch(saturday) else None
+    except ValueError:
+        end = None
+    if not end or end.weekday() != 5:
+        raise AppError("Choose a Saturday report date.")
+    start = (end - timedelta(days=5)).strftime("%Y-%m-%d")
+    latest = latest_menu(conn)
+
+    def personal_rate(sale, staff_id):
+        menu = version_menu(conn, sale.get("menuVersion")) or latest
+        person = next((r for r in menu.get("staff") or [] if r["id"] == staff_id), None)
+        return person["incentiveRate"] if person and money(person.get("incentiveRate")) else None
+
+    details = []
+    rows = conn.execute(
+        "SELECT payload_json FROM events e WHERE kind='service' AND status='POSTED' AND business_day BETWEEN ? AND ? "
+        "AND NOT EXISTS (SELECT 1 FROM voids v WHERE v.id='void-service-'||e.client_uuid) ORDER BY rowid",
+        (start, saturday)).fetchall()
+    for r in rows:
+        sale = json.loads(r["payload_json"])
+        if not sale.get("work"):
+            continue
+        date = manila_day(sale["createdAt"])
+        for index, item in enumerate(sale["items"]):
+            service_rate = sale["work"]["rates"][item["id"]]
+            base = js_round(item["amount"] * 100)
+            for share in sale["work"]["lines"][index]["shares"]:
+                worker = next(p for p in sale["work"]["staff"] if p["id"] == share["id"])
+                own = personal_rate(sale, share["id"]) if index == 0 else None
+                rate = service_rate if own is None else own
+                cents = js_round(base * js_round(rate * 100) * share["bps"] / 100000000)
+                details.append({"washerId": worker["id"], "washer": worker["name"], "date": date,
+                                "ticket": sale.get("ticketNo"), "plate": sale.get("plate"), "service": item["name"],
+                                "kind": item["kind"], "base": item["amount"], "rate": rate,
+                                "share": share["bps"] / 100, "cents": cents})
+    return {"start": start, "saturday": saturday, "details": details}
+
+
+def proof_url(base_url, conn, proof_id):
+    key = db.get_setting(conn, "approval_key") or ""
+    sig = base64.urlsafe_b64encode(hmac.new(key.encode(), ("proof:" + proof_id).encode(),
+                                            hashlib.sha256).digest()).decode().rstrip("=")
+    return f"{base_url.rstrip('/')}/proofs/{proof_id}?sig={sig}"
+
+
+def finance_view(conn, day, base_url):
+    if not isinstance(day, str) or not DAY_RE.fullmatch(day):
+        raise AppError("Choose a sales date.")
+    rows = conn.execute(
+        "SELECT e.*, p.id proof_id FROM events e LEFT JOIN payment_proofs p ON p.sale_uuid=e.client_uuid "
+        "WHERE e.kind IN ('service','food') AND e.status='POSTED' AND e.business_day=? "
+        "AND NOT EXISTS (SELECT 1 FROM voids v WHERE v.id='void-'||e.kind||'-'||e.client_uuid) "
+        "ORDER BY CASE e.kind WHEN 'service' THEN 0 ELSE 1 END, e.rowid", (day,)).fetchall()
+    return {"sales": [{"kind": r["kind"], "receipt": r["receipt_no"], "method": r["payment"],
+                       "amount": amount_value(r), "staff": r["staff"],
+                       "proof": proof_url(base_url, conn, r["proof_id"]) if r["proof_id"] else ""} for r in rows]}
+
+
+def shampoo_yield(conn):
+    rows = conn.execute("SELECT payload_json FROM events WHERE kind='chemical' AND status='POSTED'").fetchall()
+    releases = [json.loads(r["payload_json"]) for r in rows]
+    releases = [r for r in releases if r.get("chemicalId") == "foam" and r.get("operation") == "Warehouse release"]
+    releases.sort(key=lambda r: parse_ms(r["createdAt"]))
+    releases = [{"at": r["createdAt"], "name": r.get("chemicalName"), "staff": r.get("staffName"),
+                 "quantity": r.get("quantity"), "unit": r.get("unit"), "units": 0} for r in releases[-10:]]
+    if not releases:
+        return releases
+    earliest = min(parse_ms(r["at"]) for r in releases)
+    completions = {}
+    for r in conn.execute("SELECT payload_json FROM events WHERE kind='washCompletion' AND status='POSTED'"):
+        row = json.loads(r["payload_json"])
+        completions[row["id"]] = row
+    for r in conn.execute("SELECT payload_json FROM events WHERE kind='service' AND status='POSTED'"):
+        sale = json.loads(r["payload_json"])
+        work = sale.get("work") or {}
+        if work.get("doneAt") and sale.get("ticketId") and sale["ticketId"] not in completions:
+            completions[sale["ticketId"]] = {"createdAt": work["doneAt"], "menuVersion": sale.get("menuVersion"),
+                                             "washId": (sale.get("items") or [{}])[0].get("id")}
+    releases.reverse()
+    for row in completions.values():
+        t = parse_ms(row.get("createdAt"))
+        if t is None or t < earliest:
+            continue
+        release = next((e for e in releases if parse_ms(e["at"]) <= t), None)
+        if not release:
+            continue
+        menu = version_menu(conn, row.get("menuVersion"))
+        wash = next((s for s in (menu or {}).get("services", []) if s["id"] == row.get("washId")), None)
+        if wash and wash["category"] == "wash" and wash.get("usesShampoo") is not False:
+            release["units"] += 1
+    return releases
+
+
+# ---------------- Payment proofs ----------------
+
+def proof_image_type(data: bytes):
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg", "jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png", "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    raise AppError("Choose a JPG, PNG or WebP image.")
+
+
+def attach_payment_proof(conn, body, data_dir):
+    kind, sale_id, image = body.get("kind"), body.get("saleId"), body.get("image")
+    if kind not in ("service", "food") or not isinstance(sale_id, str) or not ID_RE.fullmatch(sale_id):
+        raise AppError("Invalid receipt.")
+    sale = ledger_row(conn, kind, sale_id)
+    if not sale:
+        raise AppError("Wait for the payment to sync, then retry the upload.")
+    if sale["status"] != "POSTED" or sale["payment"] not in ("GCash", "Maya", "Card") or voided(conn, kind, sale_id):
+        raise AppError("Select an active, posted digital payment.")
+    key = kind + "-" + sale_id
+    if conn.execute("SELECT 1 FROM payment_proofs WHERE id=?", (key,)).fetchone():
+        return {"attached": True, "alreadyAttached": True}
+    if not isinstance(image, str) or len(image) > 4 * -(-PROOF_LIMIT // 3):
+        raise AppError("Maximum image size is 10 MB.")
+    try:
+        data = base64.b64decode(image, validate=False)
+    except ValueError:
+        raise AppError("Choose a JPG, PNG or WebP image.")
+    if not data or len(data) > PROOF_LIMIT:
+        raise AppError("Maximum image size is 10 MB.")
+    mime, ext = proof_image_type(data)
+    folder = os.path.join(data_dir, "proofs")
+    os.makedirs(folder, exist_ok=True)
+    name = f"{key}-{auth.digest_text(image)}.{ext}"
+    path = os.path.join(folder, name)
+    if not os.path.exists(path):
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    conn.execute("INSERT INTO payment_proofs(id,sale_uuid,method,file_path,sha256,mime,bytes,uploaded_at) "
+                 "VALUES(?,?,?,?,?,?,?,?)",
+                 (key, sale_id, sale["payment"], path, hashlib.sha256(data).hexdigest(), mime, len(data), iso_now()))
+    db.outbox(conn, "proof", key)
+    return {"attached": True}
+
+
+# ---------------- Dispatcher (doPost) ----------------
+
+OWNER_ACTIONS = ("ownerMenu", "menuEdit", "approvePrice", "pairDevice", "voidSale", "weeklyIncentives",
+                 "approveWasherSplit", "issueAccess", "accountList", "revokeAccess", "changeOwnerPin")
+
+
+def handle(conn, body, *, data_dir, base_url):
+    if not isinstance(body, dict):
+        raise AppError("Unknown action.")
+    action = body.get("action")
+    latest = lambda: latest_menu(conn)  # noqa: E731
+
+    if action == "staffSignIn":
+        account = auth.staff_access(conn, body, ("cashier", "cfo"), latest)
+        if account["role"] == "cashier":
+            auth.verify_device(conn, body)
+        db.audit(conn, action, "ok", role=account["role"], name=account["name"], device=body.get("deviceId"))
+        return {"account": account}
+    if action in ("financeView", "financeIncentives"):
+        if body.get("ownerPin"):
+            auth.verify_pin(conn, body["ownerPin"])
+        else:
+            auth.staff_access(conn, body, ("cfo",), latest)
+        return (finance_view(conn, body.get("day"), base_url) if action == "financeView"
+                else weekly_incentives(conn, body.get("saturday")))
+    if action == "shampooYield":
+        auth.cashier_access(conn, body, latest)
+        return {"releases": shampoo_yield(conn)}
+    if action == "opsMenu":
+        auth.cashier_access(conn, body, latest)
+        return {"ops": ops_menu(conn)}
+    if action == "attachPaymentProof":
+        actor, device = auth.cashier_access(conn, body, latest)
+        result = attach_payment_proof(conn, body, data_dir)
+        db.audit(conn, action, "ok", role=actor["role"], name=actor["name"], device=device,
+                 target=f"{body.get('kind')}-{body.get('saleId')}")
+        return result
+    if action == "pushEvents":
+        actor, device = auth.cashier_access(conn, body, latest)
+        events = body.get("events")
+        if not isinstance(events, list) or not events or len(events) > 20:
+            raise AppError("Invalid event batch.")
+        results = [record_event(conn, e, actor, device) for e in events]
+        for e, r in zip(events, results):
+            if not r["accepted"]:
+                db.audit(conn, "syncRejected", r["error"], role=actor["role"], name=actor["name"], device=device,
+                         target=str((e or {}).get("id") if isinstance(e, dict) else None)[:100])
+        return {"results": results}
+    if action not in OWNER_ACTIONS:
+        raise AppError("Unknown action.")
+
+    try:
+        auth.verify_pin(conn, body.get("pin"))
+    except Denied as e:
+        db.audit(conn, action, "denied: " + str(e), role="owner")
+        raise
+    db.audit(conn, action, "ok", role="owner", name="Owner", device=body.get("deviceId"),
+             target=str(body.get("accountId") or body.get("saleId") or body.get("ticketId") or "")[:100] or None)
+    if action == "changeOwnerPin":
+        new = body.get("newPin")
+        if not isinstance(new, str) or not auth.PIN_RE.fullmatch(new):
+            raise AppError("The new Owner PIN must be 8–20 digits.")
+        if new == body.get("pin"):
+            raise AppError("Choose a PIN different from the current one.")
+        auth.store_owner_pin(conn, new)
+        return {"changed": True}
+    if action == "issueAccess":
+        return auth.issue_access(conn, body, latest_menu(conn))
+    if action == "accountList":
+        rows = conn.execute("SELECT id,name,role FROM accounts WHERE revoked_at IS NULL ORDER BY created_at").fetchall()
+        return {"accounts": [dict(r) for r in rows], "staff": latest_menu(conn)["staff"]}
+    if action == "revokeAccess":
+        if not isinstance(body.get("accountId"), str) or not auth.UUID_RE.fullmatch(body["accountId"]):
+            raise AppError("Invalid account.")
+        conn.execute("UPDATE accounts SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+                     (iso_now(), body["accountId"]))
+        return {"revoked": True}
+    if action == "pairDevice":
+        return {**auth.pair_device(conn, body.get("label")), "ops": ops_menu(conn),
+                "menu": public_menu(latest_menu(conn))}
+    if action == "voidSale":
+        auth.verify_device(conn, body)
+        return record_void(conn, body)
+    if action == "approveWasherSplit":
+        auth.verify_device(conn, body)
+        shares, tid = body.get("shares"), body.get("ticketId")
+        if (not isinstance(tid, str) or not ID_RE.fullmatch(tid) or not isinstance(shares, list) or not shares
+                or len(shares) > 50
+                or any(not isinstance(s, dict) or not menu_id(s.get("id")) or not safe_int(s.get("bps"))
+                       or s["bps"] < 1 for s in shares)
+                or sum(s["bps"] for s in shares) != 10000):
+            raise AppError("Invalid washer split.")
+        return {"proof": auth.washer_split_proof(conn, tid, shares)}
+    if action == "weeklyIncentives":
+        return weekly_incentives(conn, body.get("saturday"))
+    if action == "ownerMenu":
+        return {"menu": latest_menu(conn)}
+    if action == "menuEdit":
+        return {"menu": public_menu(save_menu(conn, body.get("menu"), body.get("version")))}
+    # approvePrice
+    menu = latest_menu(conn)
+    line = body.get("line") if isinstance(body.get("line"), dict) else {}
+    row = next((s for s in menu["services"] if s["id"] == line.get("id")), None)
+    tid = body.get("ticketId")
+    if (menu["version"] != body.get("version") or not row or not row["active"] or not row["starts"]
+            or row["max"] is None or not isinstance(body.get("vehicle"), str)
+            or not money(row["prices"].get(body["vehicle"])) or not money(line.get("amount"))
+            or line["amount"] <= row["max"] or not isinstance(tid, str) or not TICKET_RE.fullmatch(tid)):
+        raise AppError("The current menu does not allow this approval.")
+    return {"approval": auth.approval(conn, menu["version"], tid, body["vehicle"], line)}

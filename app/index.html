@@ -362,7 +362,7 @@ function updateMenuStatus() {
     ? 'Menu v' + menu.version + ', updated ' + humanDate(menu.updatedAt) +
       (menuReachable ? '' : ' · Using cached menu') +
       (stale ? ' · Warning: menu is older than 24 hours' : '')
-    : 'Menu unavailable. Connect to the Google Sheet before creating new tickets.';
+    : 'Menu unavailable. Connect to the server before creating new tickets.';
 }
 
 function adoptMenu(next) {
@@ -395,7 +395,7 @@ function adoptMenu(next) {
 async function menuRequest(body, endpoint = accessEndpoint || pairing?.endpoint) {
   if (!endpoint || !navigator.onLine) throw new Error('Connect to the internet and configure the menu endpoint first.');
   const url = new URL(endpoint);
-  if (url.protocol !== 'https:') throw new Error('Use the HTTPS Apps Script deployment URL.');
+  if (url.protocol !== 'https:') throw new Error('Use the HTTPS server URL.');
   if (!body) url.searchParams.set('action','menu');
   let result;
   try {
@@ -404,11 +404,11 @@ async function menuRequest(body, endpoint = accessEndpoint || pairing?.endpoint)
       signal:AbortSignal.timeout(body?.action==='attachPaymentProof' ? 120000 : 15000)
     });
   } catch {
-    throw new Error('Cannot reach the Google Sheet. Menu edits and price approvals require a connection.');
+    throw new Error('Cannot reach the server. Menu edits and price approvals require a connection.');
   }
-  if (!result.ok) throw new Error('Google Sheet request failed. Check the deployment URL and access settings.');
+  if (!result.ok) throw new Error('Server request failed. Check the server URL.');
   const payload = await result.json();
-  if (!payload.ok) { cashierKeyRefused(payload.error); throw new Error(payload.error || 'Google Sheet rejected the request.'); }
+  if (!payload.ok) { cashierKeyRefused(payload.error); throw new Error(payload.error || 'The server rejected the request.'); }
   return payload;
 }
 
@@ -610,8 +610,10 @@ function readPairing() {
   try {return JSON.parse(localStorage.getItem(DEVICE_KEY)) || null;} catch {return null;}
 }
 
+// Google Apps Script /exec URL, or the AAS server on Railway (any HTTPS address ending in /exec).
 function isGoogleEndpoint(value) {
-  return /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(value);
+  return /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(value) ||
+    /^https:\/\/[a-z0-9.-]+(:\d+)?\/exec$/i.test(value);
 }
 
 function deviceFields() {
@@ -722,7 +724,7 @@ function pairScreen() {
   }
   const root = document.getElementById('dialog');
   root.innerHTML = `<div class="modal-cover"><form class="modal"><h2>Connect cashier device</h2>
-    <div class="field"><label for="endpoint">Google Web App URL</label><input type="url" id="endpoint" required value="${esc(accessEndpoint || pairing?.endpoint || '')}"></div>
+    <div class="field"><label for="endpoint">Server URL</label><input type="url" id="endpoint" required value="${esc(accessEndpoint || pairing?.endpoint || '')}"></div>
     <div class="field"><label for="deviceLabel">Cashier device name</label><input id="deviceLabel" required maxlength="80" value="${esc(pairing?.label || 'Front counter')}"></div>
     <p class="note" role="status"></p><button class="btn gold">Continue</button>
     <button class="btn" type="button" data-action="close">Cancel</button></form></div>`;
@@ -732,7 +734,7 @@ function pairScreen() {
     const endpoint = form.querySelector('#endpoint').value.trim();
     const label = form.querySelector('#deviceLabel').value.trim();
     if (!isGoogleEndpoint(endpoint) || !label) {
-      form.querySelector('[role=status]').textContent = 'Enter a Google Apps Script URL ending in /exec and a device name.';
+      form.querySelector('[role=status]').textContent = 'Enter the server URL ending in /exec and a device name.';
       return;
     }
     pinDialog('Authorize cashier device',async pin=>{
@@ -1279,7 +1281,7 @@ function accessFields() {
 function signInScreen() {
   const main = document.getElementById('content');
   main.innerHTML = `<h1>AAS POS Sign In</h1><form class="panel stack" id="staffLogin">
-    <label>Google Apps Script web app URL <input name="endpoint" type="url" required value="${esc(pairing?.endpoint || accessEndpoint)}"></label>
+    <label>Server URL <input name="endpoint" type="url" required value="${esc(pairing?.endpoint || accessEndpoint)}"></label>
     <label>Access <select name="role"><option value="staff">Cashier / CFO access key</option><option value="owner">Owner PIN</option></select></label>
     <label>PIN or access key <input name="secret" type="password" required autocomplete="off"></label>
     <button class="btn gold">Sign in</button><p role="status"></p></form>`;
@@ -1292,7 +1294,7 @@ function signInScreen() {
     const status = form.querySelector('[role=status]');
     const submit = form.querySelector('button');
     if (pairing && pairing.endpoint!==endpoint) {status.textContent='Use the configured POS URL on this device.';return;}
-    if (!isGoogleEndpoint(endpoint)) {status.textContent='Enter the web app URL ending in /exec.';return;}
+    if (!isGoogleEndpoint(endpoint)) {status.textContent='Enter the server URL ending in /exec.';return;}
     submit.disabled=true;
     try {
       if (data.get('role')==='owner') {
@@ -1337,6 +1339,13 @@ function financeScreen() {
   main.querySelector('#financeWeek').onclick=()=>loadFinance(form.elements.saturday.value,true);
 }
 
+// Payment proof links: Google Drive (Apps Script) or the AAS server's own signed /proofs/ link.
+function proofLink(url) {
+  if (/^https:\/\/drive\.google\.com\//.test(url)) return true;
+  try { const u = new URL(url), server = new URL(accessEndpoint);
+    return u.protocol === 'https:' && u.origin === server.origin && u.pathname.startsWith('/proofs/'); } catch { return false; }
+}
+
 async function loadFinance(saturday,weekly=false) {
   const target=document.getElementById('financeResults');
   target.textContent='Loading…';
@@ -1357,7 +1366,7 @@ async function loadFinance(saturday,weekly=false) {
       const total=sales.reduce((sum,row)=>sum+Math.round(row.amount*100),0)/100;
       target.innerHTML=`<h2>Posted sales · ${php(total)}</h2>`+
         (sales.map(row=>`<p>${esc(row.receipt)} · ${esc(row.method)} · ${php(row.amount)} · ${esc(row.staff)}
-        ${/^https:\/\/drive\.google\.com\//.test(row.proof)?`<a href="${esc(row.proof)}" target="_blank" rel="noopener noreferrer">View proof</a>`:''}</p>`).join('') || '<p>No posted sales for this date.</p>');
+        ${proofLink(row.proof)?`<a href="${esc(row.proof)}" target="_blank" rel="noopener noreferrer">View proof</a>`:''}</p>`).join('') || '<p>No posted sales for this date.</p>');
     }
   } catch (error) {target.textContent=error.message;}
 }
