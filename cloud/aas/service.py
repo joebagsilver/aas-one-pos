@@ -5,7 +5,7 @@ import hmac
 import json
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from . import auth, db
 from .auth import Denied
@@ -361,6 +361,36 @@ def finance_view(conn, day, base_url):
                        "proof": proof_url(base_url, conn, r["proof_id"]) if r["proof_id"] else ""} for r in rows]}
 
 
+def sales_report(conn, start, end, base_url):
+    try:
+        if not all(isinstance(day, str) and DAY_RE.fullmatch(day) for day in (start, end)):
+            raise ValueError
+        days = (date.fromisoformat(end) - date.fromisoformat(start)).days
+        if not 0 <= days <= 92:
+            raise ValueError
+    except ValueError as exc:
+        raise AppError("Choose a valid sales period of up to 93 days.") from exc
+
+    rows = conn.execute(
+        """SELECT e.kind, e.business_day, e.device_time, e.receipt_no, e.payment,
+                  e.amount_cents, e.staff, e.status, v.voided_at, p.id AS proof_id
+           FROM events e
+           LEFT JOIN voids v ON v.sale_uuid = e.client_uuid
+           LEFT JOIN payment_proofs p ON p.sale_uuid = e.client_uuid
+           WHERE e.kind IN ('service', 'food') AND e.business_day BETWEEN ? AND ?
+           ORDER BY e.business_day DESC, e.device_time DESC, e.client_uuid""",
+        (start, end),
+    )
+    return {"sales": [
+        {"kind": row["kind"], "day": row["business_day"], "receipt": row["receipt_no"],
+         "method": row["payment"], "amount": row["amount_cents"] / 100 if row["amount_cents"] is not None else None,
+         "staff": row["staff"],
+         "status": ("VOIDED" if row["voided_at"] else row["status"]),
+         "proof": proof_url(base_url, conn, row["proof_id"]) if row["proof_id"] and not row["voided_at"] else ""}
+        for row in rows
+    ]}
+
+
 def shampoo_yield(conn):
     rows = conn.execute("SELECT payload_json FROM events WHERE kind='chemical' AND status='POSTED'").fetchall()
     releases = [json.loads(r["payload_json"]) for r in rows]
@@ -465,11 +495,13 @@ def handle(conn, body, *, data_dir, base_url):
             auth.verify_device(conn, body)
         db.audit(conn, action, "ok", role=account["role"], name=account["name"], device=body.get("deviceId"))
         return {"account": account}
-    if action in ("financeView", "financeIncentives"):
+    if action in ("financeView", "financeIncentives", "salesReport"):
         if body.get("ownerPin"):
             auth.verify_pin(conn, body["ownerPin"])
         else:
             auth.staff_access(conn, body, ("cfo",), latest)
+        if action == "salesReport":
+            return sales_report(conn, body.get("start"), body.get("end"), base_url)
         return (finance_view(conn, body.get("day"), base_url) if action == "financeView"
                 else weekly_incentives(conn, body.get("saturday")))
     if action == "shampooYield":
