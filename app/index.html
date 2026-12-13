@@ -519,7 +519,7 @@ function renderOwnerEditor(master) {
     <details><summary>Advanced menu JSON</summary>
     <div class="field"><label for="ownerMenuData">Menu records (JSON)</label>
     <textarea id="ownerMenuData" rows="18" spellcheck="false"></textarea></div></details>
-    <p role="status" class="note"></p><div class="buttons"><button class="btn gold">Save menu</button>
+    <p role="status" class="note"></p><div class="buttons"><button class="btn gold" type="submit">Save menu changes</button>
     <button type="button" class="btn" data-action="close">Close</button></div></form></div>`;
   const form = root.querySelector('form'), input = form.querySelector('textarea');
   const {version,updatedAt,...data} = master;
@@ -1100,22 +1100,32 @@ function setupCatalogEditor(form, json) {
     const data = JSON.parse(json.value);
     const rows = [...data.services,...data.food,...data.staff];
     const row = rows.find(entry=>entry.id===id) || rows[0];
-    editor.innerHTML = `<h3>Packages, Add-ons, F&B and Staff</h3>
-      <div class="buttons"><button type="button" data-add="wash">Add package</button>
+    editor.innerHTML = `<h3>Prices and Services</h3>
+      <div class="buttons"><button type="button" data-add="wash">Add service / package</button>
       <button type="button" data-add="addon">Add add-on</button>
       <button type="button" data-add="food">Add food or drink</button>
       <button type="button" data-add="staff">Add staff</button>
       <button type="button" data-add="car-tire">Set Daily Wash and Tire Black pricing</button></div>
+      <div class="field"><label for="catalogFilter">Find an item</label><input id="catalogFilter" type="search" placeholder="Search for a service, add-on or F&amp;B item"></div>
       <label>Catalog item <select id="catalogItem">${rows.map(item=>
         `<option value="${esc(item.id)}" ${item===row?'selected':''}>${esc(item.name)} · ${item.category || (item.role ? 'Staff' : 'F&B')}</option>`).join('')}</select></label>
       <div class="field" id="catalogFields"></div>`;
     if (!row) return;
+    const itemSelect = editor.querySelector('#catalogItem');
+    editor.querySelector('#catalogFilter').oninput = event => {
+      const query = event.target.value.trim().toLowerCase();
+      for (const option of itemSelect.options) {
+        option.hidden = option.value !== row.id && !option.textContent.toLowerCase().includes(query);
+      }
+    };
     const fields = editor.querySelector('#catalogFields');
     const number = (label,key,value)=>`<label>${esc(label)} <input data-value="${key}" type="number" min="0" step=".01" value="${value ?? ''}"></label>`;
     const rate = row.incentiveRate ?? (row.category==='wash'?40:0);
     fields.innerHTML = `<label>Name <input id="catalogName" maxlength="150" value="${esc(row.name)}"></label>
       <label><input id="catalogActive" type="checkbox" ${row.active?'checked':''}> Active</label>`;
     if (row.category) {
+      fields.innerHTML += `<label for="catalogDescription">Cashier menu description</label>
+        <input id="catalogDescription" maxlength="500" value="${esc(row.desc ?? '')}">`;
       fields.innerHTML += Object.entries(data.vehicleClasses).map(([key,label])=>
         number(label+' price (blank if unavailable)','price:'+key,row.prices[key])).join('');
       fields.innerHTML += `<label>Incentive <select id="catalogRate">${rateOptions.map(value=>
@@ -1123,7 +1133,17 @@ function setupCatalogEditor(form, json) {
         <option value="custom" ${rateOptions.includes(rate)?'':'selected'}>Custom</option></select></label>
         <label id="catalogCustomLabel" ${rateOptions.includes(rate)?'hidden':''}>Custom % (0–40)
         <input id="catalogCustom" type="number" min="0" max="40" step=".01" value="${rate}"></label>`;
+      if (row.category==='addon') {
+        fields.innerHTML += `<label for="catalogGroup">Add-on group</label>
+          <input id="catalogGroup" maxlength="500" value="${esc(row.group ?? '')}">
+          <label><input id="catalogStarts" type="checkbox" ${row.starts?'checked':''}> Use starting prices</label>
+          <div id="catalogRange" ${row.starts?'':'hidden'}>
+          ${number('Minimum price','min',row.min)}
+          ${number('Maximum price before Owner PIN','max',row.max)}
+          <small>Leave both blank to use the listed price. To allow a range, set both values and keep the minimum at or above every listed base price.</small></div>`;
+      }
       if (row.category==='wash') {
+        fields.innerHTML += number('Regular price shown alongside the offer (optional)','regularPrice',row.regularPrice);
         fields.innerHTML += `<label><input type="checkbox" id="usesShampoo" ${row.usesShampoo!==false?'checked':''}> Uses foam shampoo</label>`;
         fields.innerHTML += '<fieldset><legend>Included add-ons</legend>'+data.services.filter(item=>item.category==='addon').map(item=>
           `<label><input type="checkbox" data-inclusion="${esc(item.id)}" ${row.includes.includes(item.id)?'checked':''}> ${esc(item.name)}</label>`).join('')+'</fieldset>';
@@ -1150,6 +1170,17 @@ function setupCatalogEditor(form, json) {
         const value = input.value==='' ? null : Number(input.value);
         if (key.startsWith('price:')) row.prices[key.slice(6)] = value;
         else row[key] = value;
+      }
+      if (row.category) {
+        row.desc = fields.querySelector('#catalogDescription').value.trim();
+        if (row.regularPrice === null) delete row.regularPrice;
+      }
+      const starts = fields.querySelector('#catalogStarts');
+      if (starts) {
+        row.group = fields.querySelector('#catalogGroup').value.trim() || 'Additional services';
+        row.starts = starts.checked;
+        fields.querySelector('#catalogRange').hidden = !row.starts;
+        if (!row.starts) row.min = row.max = null;
       }
       const select = fields.querySelector('#catalogRate');
       if (select) {
