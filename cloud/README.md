@@ -42,6 +42,23 @@ already there) → `totals` matches the Sheet → set the POS built-in address (
 → sign in as Owner, pair the cashier Mac, issue cashier and CFO keys → test sale, print, drawer.
 Rollback: point the POS back to the Apps Script URL; mirrored rows keep the same Event IDs.
 
+## Verified backup (maintenance window)
+
+`scripts/verified_sqlite_backup.py` takes an online-safe snapshot with SQLite's backup API, never a raw file copy.
+In the Railway shell, after the owner confirms nobody is using the POS:
+
+```bash
+python scripts/verified_sqlite_backup.py backup /data/aas.sqlite3 /data/verify/aas-$(date -u +%Y%m%d-%H%MZ).sqlite3
+python scripts/verified_sqlite_backup.py verify  <backup>.sqlite3 <backup>.sqlite3.manifest.json      # exact file SHA-256
+python scripts/verified_sqlite_backup.py restore-test <backup>.sqlite3 /tmp/throwaway.sqlite3 <backup>.sqlite3.manifest.json
+```
+
+`backup` writes a manifest (integrity check, row count per table, SHA-256) and refuses to overwrite. `verify`
+fails on any changed byte. `restore-test` restores into a new file and requires the same integrity, counts and
+content checksum; the file checksum may differ only when the restoring SQLite version differs (header bytes
+96–99). Copy only the `.sqlite3` and `.manifest.json` files off the server; they contain password hashes, so
+keep them in a private location. Staging run: `BACKUP_VERIFICATION.md`.
+
 ## Still open
 - Sheets copy method (A: Apps Script receiver, recommended and built here; B: service account).
 - Off-site backup destination (backups currently stay on the volume).
