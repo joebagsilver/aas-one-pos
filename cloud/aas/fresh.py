@@ -4,7 +4,7 @@ import json
 import os
 import time
 from pathlib import Path
-from . import db, password_auth, service
+from . import db, password_auth, service, menu_update
 from .auth import Denied
 from .rules import validate_menu
 
@@ -34,7 +34,7 @@ def starter_menu(web_dir):
         menu["services"].append({"id":sid,"name":name,"category":category,"active":True,"starts":False,
             "min":None,"max":None,"sort":i,"includes":[],
             "prices":{k:price if k=="motorcycle" else None for k in menu["vehicleClasses"]}})
-    return validate_menu(menu)
+    return validate_menu(menu_update.approved_menu(menu))
 
 def is_active(conn):
     return bool(conn.execute("SELECT 1 FROM password_accounts WHERE role='owner'").fetchone())
@@ -67,5 +67,6 @@ def activate(conn, payload, web_dir, expected):
     service.insert_menu(conn,menu)
     db.set_setting(conn,"password_only","1")
     db.set_setting(conn,"activation_complete","1")
+    db.set_setting(conn,menu_update.KEY,menu["version"])
     db.audit(conn,"freshActivation","ok",role="owner")
     return {"ok":True}

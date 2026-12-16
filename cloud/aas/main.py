@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, RedirectResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, backup, db, mirror, service, fresh
+from . import auth, backup, db, mirror, service, fresh, menu_update
 from .service import AppError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -32,6 +32,8 @@ def conn():
     if "conn" not in _state:
         c = db.connect(os.path.join(DATA_DIR, "aas.sqlite3"))
         db.init(c)
+        if FRESH_SETUP and fresh.is_active(c):
+            menu_update.apply_once(c)
         _state["conn"] = c
     return _state["conn"]
 

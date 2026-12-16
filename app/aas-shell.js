@@ -441,6 +441,7 @@
         '<div style="font-size:22px;font-weight:900;text-align:center;margin:8px 0">' + esc(ticket.draft.plate) + '</div>' +
         '<div style="text-align:center;font-weight:700">' + vehicle + ' · ' + esc(types[ticket.draft.type] || '') + '</div><hr>' +
         '<div style="font-weight:900;margin-bottom:4px">SERVICES TO DO</div>' +
+        (ticket.draft.packageId === 'signature' ? '<p class="note"><strong>FIRST: PRE-WASH</strong> — Immediately upon vehicle arrival, before foam bath or any other wash step.</p>' : '') +
         ticket.items.map(function (x, i) {
           var line = ticket.work && ticket.work.lines && ticket.work.lines[i];
           var who = line && line.shares ? line.shares.map(function (sh) {
@@ -691,6 +692,7 @@
     function draw() {
       root.innerHTML = '<div class="modal-cover" role="dialog" aria-modal="true" aria-label="Assign detailer"><div class="modal">' +
         '<h2>Assign Detailer</h2><p style="font-size:20px;font-weight:900;margin:4px 0 12px">' + esc(ticket.draft.plate) + '</p>' +
+        (ticket.draft.packageId === 'signature' ? '<p class="note"><strong>FIRST: PRE-WASH</strong> — Immediately upon vehicle arrival, before foam bath or any other wash step.</p>' : '') +
         '<div class="aas-detailers">' + people.map(function (p) {
           var on = chosen.indexOf(p.id) !== -1;
           return '<button type="button" class="btn' + (on ? ' gold' : '') + '" data-detailer="' + esc(p.id) + '" aria-pressed="' + on + '">' +
@@ -735,6 +737,7 @@
       document.getElementById('dialog').innerHTML = '<div class="modal-cover" role="dialog" aria-modal="true" aria-label="Service order"><div class="modal">' +
         '<h2>Service Order</h2><p style="font-size:20px;font-weight:900;margin:4px 0">' + esc(ticket.draft.plate) + '</p>' +
         '<p>' + esc(ticket.draft.customerName) + ' · ' + esc(ticket.draft.model || types[ticket.draft.type] || '') + '</p>' +
+        (ticket.draft.packageId === 'signature' ? '<p class="note"><strong>FIRST: PRE-WASH</strong> — Immediately upon vehicle arrival, before foam bath or any other wash step.</p>' : '') +
         '<div class="ticket-items">' + orderSummary(ticket) + '</div>' +
         '<p><strong>Detailer:</strong> ' + esc(names(ticket) || 'not assigned') + '</p>' +
         '<div class="modal-actions">' + (open ? '<button class="btn" data-assign="' + esc(ticket.id) + '">Change detailer</button>' : '') +
