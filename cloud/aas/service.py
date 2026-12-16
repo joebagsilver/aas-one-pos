@@ -358,9 +358,23 @@ def finance_view(conn, day, base_url):
         "WHERE e.kind IN ('service','food') AND e.status='POSTED' AND e.business_day=? "
         "AND NOT EXISTS (SELECT 1 FROM voids v WHERE v.id='void-'||e.kind||'-'||e.client_uuid) "
         "ORDER BY CASE e.kind WHEN 'service' THEN 0 ELSE 1 END, e.rowid", (day,)).fetchall()
-    return {"sales": [{"kind": r["kind"], "receipt": r["receipt_no"], "method": r["payment"],
-                       "amount": amount_value(r), "staff": r["staff"],
-                       "proof": proof_url(base_url, conn, r["proof_id"]) if r["proof_id"] else ""} for r in rows]}
+    sales = [{"kind": r["kind"], "receipt": r["receipt_no"], "method": r["payment"],
+              "amount": amount_value(r), "staff": r["staff"],
+              "proof": proof_url(base_url, conn, r["proof_id"]) if r["proof_id"] else ""} for r in rows]
+    service_cents = sum(r["amount_cents"] or 0 for r in rows if r["kind"] == "service")
+    food_cents = sum(r["amount_cents"] or 0 for r in rows if r["kind"] == "food")
+    payment_cents = {}
+    for r in rows:
+        payment_cents[r["payment"]] = payment_cents.get(r["payment"], 0) + (r["amount_cents"] or 0)
+    review = conn.execute("SELECT COUNT(*) FROM events e WHERE e.kind IN ('service','food') "
+                          "AND e.business_day=? AND e.status LIKE 'REVIEW:%' "
+                          "AND NOT EXISTS (SELECT 1 FROM voids v WHERE v.id='void-'||e.kind||'-'||e.client_uuid)", (day,)).fetchone()[0]
+    voided = conn.execute("SELECT COUNT(*) FROM voids v JOIN events e ON e.client_uuid=v.sale_uuid "
+                          "WHERE e.business_day=? AND v.kind IN ('service','food')", (day,)).fetchone()[0]
+    return {"sales": sales, "summary": {"day":day, "totalCents":service_cents+food_cents,
+            "serviceCents":service_cents, "foodCents":food_cents,
+            "paidServiceCount":sum(r["kind"]=="service" for r in rows),
+            "postedCount":len(rows), "paymentCents":payment_cents, "reviewCount":review, "voidCount":voided}}
 
 
 def shampoo_yield(conn):

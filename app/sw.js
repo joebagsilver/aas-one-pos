@@ -6,11 +6,11 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v26-account-only-pos';
+const CACHE = 'aas-one-pos-shell-v27-manager-dashboard';
 const SHELL = [
   './',
   './index.html',
-  './aas-shell.js?v=26',
+  './aas-shell.js?v=27',
   './aas-signin.css',
   './img/signin-bg.jpg',
   './img/logo.png',

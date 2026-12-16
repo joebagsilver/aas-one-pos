@@ -839,6 +839,7 @@
   function openOrders() { return (db.tickets || []).filter(function (t) { return t.status === 'OPEN'; }); }
 
   function dashboard() {
+    if (access && ['owner','cfo'].indexOf(access.role)!==-1) { managerDashboard(); return; }
     var open = openOrders().length;
     document.getElementById('content').innerHTML =
       '<h1 style="margin-bottom:4px">Hello, ' + esc(access.name || '') + '</h1>' +
@@ -919,6 +920,8 @@
     var r = function () {
       var owner = access && access.role === 'owner';
       var cfo = access && access.role === 'cfo';
+      var homeButton=document.querySelector('.nav [data-tab=home]');
+      if(homeButton)homeButton.textContent=owner?'Owner Dashboard':cfo?'CFO Dashboard':'Dashboard';
       if (access && !signedIn) {
         signedIn = true;
         if (tab === 'checkout') tab = 'home';

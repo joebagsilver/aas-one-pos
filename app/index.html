@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="AestheticAutoSpaPOS">
 <link rel="stylesheet" href="aas-signin.css">
-<script src="aas-shell.js?v=26"></script>
+<script src="aas-shell.js?v=27"></script>
 <style>
 :root{--bg:#090b0d;--surface:#15171a;--surface2:#1d2024;--line:#343638;--muted:#a6a9ad;--gold:#ffd24b;--gold2:#e4aa18;--white:#f9f9fa;--green:#90dcaf;--red:#ffaaa3;--radius:16px;color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--white);margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px;border-radius:11px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{cursor:not-allowed;opacity:.45}
@@ -44,14 +44,16 @@
   .thermal .receipt{width:48mm!important;max-width:48mm!important;padding:0!important;margin:auto!important;font-size:9pt}
   .thermal .receipt .rr{break-inside:avoid}
 }
+#managerDashboard .metric strong{overflow-wrap:anywhere}
+@media(max-width:690px){#managerDashboard .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}#managerDashboard .metric:first-child{grid-column:1/-1}#managerDashboard .metric{padding:12px}#managerDashboard .metric strong{font-size:21px}}
 </style>
 </head><body>
 <div class="app"><aside class="side"><div class="brand"><img id="brandLogo" alt="Official Aesthetic Auto Spa logo"><div><strong>AAS ONE POS</strong><small>AESTHETIC AUTO SPA</small></div></div><div class="nav" id="nav">
 <button data-tab="checkout" class="active"><span class="ico">✦</span>New Checkout</button>
 <button data-tab="customers"><span class="ico">♙</span>Customers</button>
 <button data-tab="transactions"><span class="ico">▤</span>Transactions</button>
-<button data-tab="finance">Synced Finance</button>
-<button data-tab="reports"><span class="ico">▥</span>Sales Report</button>
+<button data-tab="finance">Sales & Finance</button>
+<button data-tab="reports"><span class="ico">▥</span>Local Sales Report</button>
 <button data-action="weeklyIncentives">Weekly Incentives (Mon–Sat)</button>
 <button data-tab="tickets"><span class="ico">▣</span>Service Tickets</button>
 <button data-tab="audit"><span class="ico">◈</span>Owner Monitoring</button>
@@ -1461,7 +1463,7 @@ function restoreCashierSession() {
     access={role:saved.role,name:saved.name,accountId:saved.accountId,accessKey:saved.accessKey,
       passwordSession:saved.passwordSession,expiresAt:saved.expiresAt};
     if(saved.role==='owner')access.pin=saved.accessKey;
-    accessEndpoint=saved.endpoint;actingStaff=saved.name;tab='checkout';return true;
+    accessEndpoint=saved.endpoint;actingStaff=saved.name;tab=['owner','cfo'].includes(access.role)?'home':'checkout';return true;
   } catch {clearCashierSession();return false;}
 }
 // The server refused the stored cashier key (revoked, cashier made inactive): sign out on this device.
@@ -1523,7 +1525,7 @@ function signInScreen() {
       accessEndpoint=endpoint;
       actingStaff=access.name;
       saveCashierSession();
-      tab=hasPOSConnection()?'checkout':(access.role==='owner'?'settings':'finance');
+      tab=hasPOSConnection()?(['owner','cfo'].includes(access.role)?'home':'checkout'):(access.role==='owner'?'settings':'finance');
       render();
       if (!hasPOSConnection() && (access.role==='cfo' || tab==='finance')) {tab='finance';render();await loadFinance();}
       else if (hasPOSConnection()) {void syncMenu().finally(()=>void drainQueue());}   // 1.0.10: background, POS already showing
@@ -1539,6 +1541,54 @@ function manilaDay() {
   return get('year')+'-'+get('month')+'-'+get('day');
 }
 
+let managerDashboardDay=manilaDay();
+let managerDashboardLoading=false;
+function managerDashboard() {
+  const main=document.getElementById('content');
+  if(document.getElementById('managerDashboard') && main.dataset.managerRole===access.role) return;
+  main.dataset.managerRole=access.role;
+  main.innerHTML=`<section id="managerDashboard" class="stack">
+    <div class="heading"><div><div class="eyebrow">AESTHETIC AUTO SPA</div><h1>${access.role==='owner'?'Owner':'CFO'} Dashboard</h1><p>Welcome, ${esc(access.name)}</p></div></div>
+    <div class="panel formgrid"><div class="field"><label for="managerSalesDate">Sales date</label><input id="managerSalesDate" type="date" value="${esc(managerDashboardDay)}"></div><div class="field"><label>Central sales ledger</label><button class="btn gold" id="managerRefreshSales">Refresh sales</button></div><p class="note" id="managerSalesStatus" aria-live="polite">Loading posted sales…</p></div>
+    <div id="managerSalesMetrics" class="metrics" aria-live="polite"><div class="metric"><span>Synced sales</span><strong>—</strong></div><div class="metric"><span>Paid service orders</span><strong>—</strong></div><div class="metric"><span>F&amp;B sales</span><strong>—</strong></div></div>
+    <section id="managerSalesBreakdown" class="panel"><h2>Payment breakdown</h2><p class="note">Waiting for central ledger…</p></section>
+    <section class="panel"><div class="ptitle">Manage operations</div><div class="buttons"><button class="btn gold" data-aas-go="order">New Service Order</button><button class="btn" data-aas-go="billing">Billing</button><button class="btn" data-tab="finance">Sales history &amp; incentives</button><button class="btn" data-action="ownerMenu">Manage prices &amp; services</button></div><p class="note">Open service orders are currently tracked on the device that created them. Paid and synced sales are shown from all devices.</p></section>
+    <section id="managerRecentSales" class="panel"><h2>Recent posted sales</h2><p class="note">Loading…</p></section>
+  </section>`;
+  const date=main.querySelector('#managerSalesDate');
+  date.onchange=()=>{if(date.value){managerDashboardDay=date.value;main.querySelectorAll('#managerSalesMetrics strong').forEach(node=>node.textContent='—');main.querySelector('#managerSalesBreakdown').innerHTML='<h2>Payment breakdown</h2><p class="note">Loading selected date…</p>';main.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2><p class="note">Loading selected date…</p>';void refreshManagerDashboard();}};
+  main.querySelector('#managerRefreshSales').onclick=()=>void refreshManagerDashboard();
+  void refreshManagerDashboard();
+}
+async function refreshManagerDashboard(){
+  const root=document.getElementById('managerDashboard');
+  if(!root||!access||!['owner','cfo'].includes(access.role)||managerDashboardLoading)return;
+  const day=managerDashboardDay, token=access.accessKey;
+  const status=root.querySelector('#managerSalesStatus');
+  managerDashboardLoading=true;
+  status.textContent='Updating central ledger…';
+  try {
+    const result=await menuRequest({action:'financeView',...accessFields(),day},accessEndpoint);
+    if(!root.isConnected||access?.accessKey!==token||managerDashboardDay!==day)return;
+    const summary=result.summary;
+    if(!summary||!Array.isArray(result.sales))throw Error('Central sales summary is unavailable. Refresh / Update POS.');
+    const moneyCents=n=>php(n/100);
+    root.querySelector('#managerSalesMetrics').innerHTML=[
+      ['Total synced sales',moneyCents(summary.totalCents)],
+      ['Paid service orders',String(summary.paidServiceCount)],
+      ['Auto Spa sales',moneyCents(summary.serviceCents)],
+      ['F&B sales',moneyCents(summary.foodCents)],
+      ['For review',String(summary.reviewCount)],
+      ['Voided sales',String(summary.voidCount)]
+    ].map(([label,value])=>`<div class="metric"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
+    root.querySelector('#managerSalesBreakdown').innerHTML='<h2>Payment breakdown</h2>'+(['Cash','GCash','Maya','Card'].map(method=>`<div class="line"><span>${method}</span><b>${moneyCents(summary.paymentCents[method]||0)}</b></div>`).join(''));
+    root.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2>'+(result.sales.slice(-15).reverse().map(row=>`<div class="line"><span>${esc(row.receipt)}<small>${esc(row.staff)} · ${esc(row.method)} · ${row.kind==='service'?'Auto Spa':'F&B'}</small></span><b>${php(row.amount)}</b></div>`).join('')||'<p class="note">No posted sales for this date.</p>');
+    status.textContent='Synced across devices · Updated '+new Date().toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'numeric',minute:'2-digit'});
+  } catch(error){if(root.isConnected)status.textContent='Not refreshed: '+error.message+' · Existing figures may be stale.';}
+  finally{managerDashboardLoading=false;if(root.isConnected&&managerDashboardDay!==day)void refreshManagerDashboard();}
+}
+setInterval(()=>{if(!document.hidden&&tab==='home'&&document.getElementById('managerDashboard'))void refreshManagerDashboard();},30000);
+
 let financeDay=manilaDay();
 function financeScreen() {
   const main=document.getElementById('content');
@@ -1551,6 +1601,7 @@ function financeScreen() {
   const form=main.querySelector('#financeForm');
   form.onsubmit=event=>{event.preventDefault();financeDay=form.elements.day.value;void loadFinance();};
   main.querySelector('#financeWeek').onclick=()=>loadFinance(form.elements.saturday.value,true);
+  void loadFinance();
 }
 
 // Payment proof links: Google Drive (Apps Script) or the AAS server's own signed /proofs/ link.
