@@ -9,9 +9,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, RedirectResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
-from . import auth, backup, db, mirror, service
+from . import auth, backup, db, mirror, service, fresh
 from .service import AppError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -21,6 +22,8 @@ ORIGINS = {o.strip() for o in os.environ.get(
     "CORS_ORIGINS", "app://pos,https://joebagsilver.github.io").split(",") if o.strip()}
 MAX_BODY = 4 * -(-service.PROOF_LIMIT // 3) + 1024
 MAX_SMALL = 200000
+WEB_DIR = os.environ.get("AAS_WEB_DIR", "")
+FRESH_SETUP = os.environ.get("AAS_FRESH_SETUP")=="1" and bool(WEB_DIR)
 
 _state = {}
 
@@ -70,6 +73,8 @@ def preflight(request: Request, path: str):
 def do_get(request: Request, action: str = ""):
     if action != "menu":
         if not action and request.url.path == "/":
+            if FRESH_SETUP:
+                return RedirectResponse("/pos/" if fresh.is_active(conn()) else "/setup")
             return PlainTextResponse("AAS ONE POS server")
         return reply(request, {"ok": False, "error": "Unknown action."})
     try:
@@ -139,3 +144,38 @@ def health():
             "backup": {"last": db.get_setting(c, "backup_last"), "lastBytes": db.get_setting(c, "backup_last_bytes"),
                        "lastError": db.get_setting(c, "backup_last_error"),
                        "lastOffsite": db.get_setting(c, "backup_last_offsite")}}
+
+
+if FRESH_SETUP:
+    @app.get("/setup", response_class=HTMLResponse)
+    def setup_page():
+        if fresh.is_active(conn()):
+            return RedirectResponse("/pos/")
+        return FileResponse(os.path.join(WEB_DIR,"setup.html"),headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY"})
+
+    @app.post("/activate")
+    async def activate(request: Request):
+        raw=await request.body()
+        if not raw or len(raw)>4096:
+            return JSONResponse({"ok":False,"error":"Invalid request."},status_code=400)
+        try:
+            payload=json.loads(raw)
+            if not isinstance(payload,dict): raise ValueError()
+        except ValueError:
+            return JSONResponse({"ok":False,"error":"Invalid request."},status_code=400)
+        c=conn()
+        with db.write(c) as tx:
+            try:
+                return JSONResponse(fresh.activate(tx,payload,WEB_DIR,os.environ.get("AAS_SETUP_CODE")),headers={"Cache-Control":"no-store"})
+            except auth.Denied as exc:
+                return JSONResponse({"ok":False,"error":str(exc)},status_code=400,headers={"Cache-Control":"no-store"})
+
+    @app.middleware("http")
+    async def security_headers(request, call_next):
+        response=await call_next(request)
+        response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["X-Frame-Options"]="DENY"
+        response.headers["Referrer-Policy"]="no-referrer"
+        return response
+
+    app.mount("/pos",StaticFiles(directory=WEB_DIR,html=True),name="pos")

@@ -232,6 +232,7 @@
   // a staff access key and a paired device. To change backend, replace this value.
   var BACKEND = 'Y2V4ZS93V3J3d2VRNURHazE5RkY5RE1UdGxPVmNkR1I2ZzZiSms3ZDg2RTRpSEp4anNGZkpranBPYmtXSWY3SFZJV0pGMlZfeGJjeWZLQS9zL3NvcmNhbS9tb2MuZWxnb29nLnRwaXJjcy8vOnNwdHRo';
   function backendUrl() {
+    if (location.protocol === "https:" && location.pathname.startsWith("/pos/")) return location.origin + "/exec";
     try { return atob(BACKEND).split('').reverse().join(''); } catch (e) { return ''; }
   }
 

@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v22-password';
+const CACHE = 'aas-one-pos-shell-v23-standalone';
 const SHELL = [
   './',
   './index.html',
@@ -57,7 +57,7 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return; // Apps Script, Drive: untouched
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(new URL("./",self.registration.scope).pathname)) return; // Apps Script, Drive: untouched
   if (req.mode === 'navigate') { event.respondWith(networkFirst(req)); return; }
   event.respondWith(staleWhileRevalidate(req));
 });

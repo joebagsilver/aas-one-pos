@@ -96,3 +96,18 @@ offline queue and physical receipt printer, and confirm backups. Legacy app and 
 until cutover. After successful role and cashier testing and owner approval, the operator can run
 `python -m aas.admin enable-password-only` to disable old PIN/access key auth. This will invalidate
 legacy access paths, so never run it before the three roles and queued transactions are verified.
+
+## Standalone fresh Railway deployment (no Apps Script)
+
+Deploy the repository root using the root Dockerfile. The web UI and API run at one HTTPS origin.
+Attach an empty persistent volume at /data, set AAS_SETUP_CODE to a unique secret random value (at
+least 32 characters), set TZ=Asia/Manila, use one replica and healthcheck /health. Do not set any
+Google Apps Script mirror credentials. The root URL redirects to one-time /setup before activation.
+The owner enters the activation code from private Railway variables and three NEW account passwords;
+this creates only the initial wash menu and named role accounts. Use the owner password to pair
+the designated cashier device, review and publish prices, add actual active washer/staff records
+and configure F&B/chemical items and opening stock before operational use. Unknown F&B and chemical
+costs are deliberately left blank by excluding those items. No historical sales are imported.
+The old app and database remain untouched as rollback. Existing outstanding records must be resolved
+before switching the cashier to the new link. The backend runs daily local volume backups; independent
+off-site backups still require configuration. The setup endpoint refuses reuse after activation.
