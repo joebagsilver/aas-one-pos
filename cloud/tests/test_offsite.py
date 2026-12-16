@@ -113,3 +113,15 @@ def test_offsite_failure_is_reported_and_local_backup_kept(env):
     assert os.path.exists(os.path.join(env.dir, "backups", "aas-2026-12-18.sqlite3.gz"))
     h = env.client.get("/health").json()["backup"]
     assert "does not match" in h["offsiteError"]
+
+
+def test_pair_saves_secret_privately_and_never_prints(tmp_path, capsys):
+    target = tmp_path / "secret"
+    offsite.pair("u", str(target), post=lambda url, body: {"ok": True, "secret": "k" * 96})
+    assert target.read_text() == "k" * 96
+    assert oct(target.stat().st_mode & 0o777) == "0o600"
+    with pytest.raises(FileExistsError):
+        offsite.pair("u", str(target), post=lambda url, body: {"ok": True, "secret": "k" * 96})
+    with pytest.raises(RuntimeError, match="Pairing closed"):
+        offsite.pair("u", str(tmp_path / "s2"), post=lambda url, body: {"ok": False, "error": "Pairing closed."})
+    assert "k" * 10 not in capsys.readouterr().out

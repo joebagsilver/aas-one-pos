@@ -4,6 +4,9 @@ Each file is uploaded, then downloaded back and its SHA-256 compared before it c
 Off until BACKUP_RECEIVER_URL and BACKUP_SECRET are set. The secret never leaves this process:
 requests carry an HMAC signature over action, timestamp, file name and checksum.
 
+Pairing (once, right after deploying the receiver): python -m aas.offsite pair URL SECRET_FILE
+  saves the receiver's one-time secret to SECRET_FILE (mode 600) without printing it.
+
 Manual use (any machine with the two variables set):
     python -m aas.offsite push FILE [FILE ...]   upload + download-back check
     python -m aas.offsite list
@@ -101,7 +104,20 @@ def push_backup(folder: str, backup_path: str, client=None) -> list:
     return done
 
 
+def pair(url: str, secret_file: str, post=None) -> None:
+    out = (post or _http_post)(url, {"action": "pair"})
+    if not out.get("ok") or len(out.get("secret", "")) < 32:
+        raise RuntimeError(f"pairing failed: {out.get('error')}")
+    fd = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(out["secret"])
+
+
 def main(argv):
+    if argv[:1] == ["pair"] and len(argv) == 3:
+        pair(argv[1], argv[2])
+        print(f"paired; secret saved to {argv[2]}")
+        return 0
     if not enabled():
         print("Set BACKUP_RECEIVER_URL and BACKUP_SECRET first.", file=sys.stderr)
         return 2
