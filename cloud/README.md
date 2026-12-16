@@ -103,7 +103,7 @@ Deploy the repository root using the root Dockerfile. The web UI and API run at 
 Attach an empty persistent volume at /data, set AAS_SETUP_CODE to a unique secret random value (at
 least 32 characters), set TZ=Asia/Manila, use one replica and healthcheck /health. Do not set any
 Google Apps Script mirror credentials. The root URL redirects to one-time /setup before activation.
-The owner enters the activation code from private Railway variables and three NEW account passwords;
+The owner opens the private one-time setup URL (/setup#setup=SECRET) and enters three NEW account passwords; the setup secret stays in the URL fragment until read in-memory and is cleared from the address bar. No manual activation code field is shown;
 this creates only the initial wash menu and named role accounts. Use the owner password to pair
 the designated cashier device, review and publish prices, add actual active washer/staff records
 and configure F&B/chemical items and opening stock before operational use. Unknown F&B and chemical
