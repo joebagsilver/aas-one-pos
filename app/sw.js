@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v23-standalone';
+const CACHE = 'aas-one-pos-shell-v24-vehicle-picker';
 const SHELL = [
   './',
   './index.html',

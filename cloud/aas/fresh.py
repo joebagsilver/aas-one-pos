@@ -14,6 +14,7 @@ def starter_menu(web_dir):
     raw=html.split("const STARTER_MENU = ",1)[1]
     menu=json.JSONDecoder().raw_decode(raw)[0]
     menu["publicView"]=False
+    menu["vehicleModels"]={}
     menu["updatedAt"]=db.now_iso()
     menu["food"]=[]  # Costs and stock are unknown; owner enters these.
     menu["chemicals"]=[]

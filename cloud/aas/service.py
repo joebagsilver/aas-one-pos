@@ -6,6 +6,7 @@ import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from . import auth, db
 from .auth import Denied
@@ -141,14 +142,14 @@ def ledger_row(conn, kind, event_id):
     return conn.execute("SELECT * FROM events WHERE client_uuid=? AND kind=?", (event_id, kind)).fetchone()
 
 
-VEHICLE_CLASSES = {'motorcycle': 'motorcycle', 'toyotahilux': 'suv', 'toyotafortuner': 'suv', 'toyotavios': 'sedan', 'toyotacorollaaltis': 'sedan', 'toyotawigo': 'sedan', 'toyotainnova': 'mpv', 'toyotaavanza': 'mpv', 'toyotaveloz': 'mpv', 'toyotahiace': 'van', 'hondacivic': 'sedan', 'hondacity': 'sedan', 'hondabrio': 'sedan', 'hondabrv': 'mpv', 'isuzudmax': 'suv', 'isuzumux': 'suv', 'nissannavara': 'suv', 'nissanurvan': 'van', 'mitsubishistrada': 'suv', 'mitsubishitriton': 'suv', 'mitsubishimonterosport': 'suv', 'mitsubishixpander': 'mpv', 'fordranger': 'suv', 'fordeverest': 'suv'}
-
-
 def vehicle_model_key(model):
     if not isinstance(model, str):
         return None
     return "".join(ch for ch in model.lower() if ch in "abcdefghijklmnopqrstuvwxyz0123456789")
 
+
+VEHICLE_CLASSES = {vehicle_model_key(name): kind for name, kind in
+                   json.loads(Path(__file__).with_name("vehicle_catalog.json").read_text()).items()}
 
 def check_receipt(conn, receipt):
     menu = version_menu(conn, receipt.get("menuVersion"))
@@ -158,7 +159,7 @@ def check_receipt(conn, receipt):
     overrides = {vehicle_model_key(name): kind for name, kind in menu.get("vehicleModels", {}).items()}
     expected = overrides.get(key, VEHICLE_CLASSES.get(key))
     supplied = receipt.get("vehicleType")
-    if (expected is not None and supplied != expected) or (expected is None and "vehicleModels" in menu):
+    if (expected is not None and supplied != expected) or (expected is None and ("vehicleModels" in menu or db.get_setting(conn, "password_only", "0") == "1")):
         return {"ok": False, "reason": "Vehicle model is unlisted or does not match the pricing class"}
     result = valid_order(menu, expected or supplied, receipt.get("items"), receipt.get("ticketId"),
                          lambda v, tid, veh, line: auth.equal_text(line.get("approval"),
