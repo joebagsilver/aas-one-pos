@@ -15,7 +15,7 @@ Nothing here is merged, deployed, or pointed at by the cashier.
 | Tests | 41 pass (31 existing + 6 off-site + 4 backup utility). |
 | Railway variables on v2 | `AAS_DATA_DIR`, `AAS_SETUP_CODE`, `AAS_WORKERS`, `TZ` only. |
 
-## Phase 1 — off-site backups (built, waiting on owner setup)
+## Phase 1 — off-site backups (deployed to staging; one owner approval left)
 
 - `backup-receiver/Code.gs` + `appsscript.json`: a standalone Apps Script in the owner's Google account. Scope
   `drive.file`: it can only touch files in its own private folder, never the production Sheet or other Drive files.
@@ -27,8 +27,21 @@ Nothing here is merged, deployed, or pointed at by the cashier.
 - Manual run: `python -m aas.admin backup-now`. Manual upload from any machine: `python -m aas.offsite push FILE`.
 - The verified backup utility now ships in the image (`/srv/scripts/verified_sqlite_backup.py`).
 
-Owner steps: see "Owner setup" in the handover message. After that: upload + verify the 2026-12-16 staging
-backup, delete `/data/verify/` on the volume, deploy this branch to staging, run `backup-now`, check `/health`.
+Status 2026-12-17 (verified):
+- Receiver "AAS POS Backup Receiver" deployed (v2) as a web app; private folder created by `setup`.
+  Paired from the owner's Mac: secret stored only in `~/.aas-backup/backup_secret` (mode 600) and in Railway.
+- Railway `aas-one-pos-staging` / `aas-one-pos-v2`: `BACKUP_RECEIVER_URL`, `BACKUP_SECRET` set (stdin, never printed).
+- Branch `feature/aas-standalone-20261216` fast-forwarded to this work and redeployed (SUCCESS);
+  `/health` shows `offsiteEnabled: true`, menuVersion 4, 12 rows still queued (data unchanged).
+- `/data/verify/` deleted (4 named files + empty folder). Temporary SSH key removed from Railway and the Mac.
+- `backup-now`: local backup OK (7,387 bytes gz). Upload to Drive OK, checksum verified on arrival by the
+  receiver and by Drive's own SHA-256. 2026-12-16 staging backup also uploaded (sha `af080d53…0094`).
+- NOT yet verified: download-back. The receiver needs Google permission `script.external_request` (it calls
+  only the Drive API, still limited to its own files). Until the owner approves it, `offsiteError` reports it.
+
+Owner step left: Apps Script editor → select `selfTest` → Run → Review permissions → Allow.
+Then: `python -m aas.offsite push` the 2026-12-16 backup (round-trip check) and confirm `/health` after the
+02:00 Manila nightly run shows `lastOffsite … verified` and empty `offsiteError`.
 
 ## Phase 2 — Sheets copy: STOP, safety finding
 
