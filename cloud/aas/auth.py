@@ -67,7 +67,7 @@ def verify_pin(conn, pin, *, allow_session=True) -> None:
         password_auth.session(conn, pin, ("owner",))
         return
     owner = conn.execute("SELECT username FROM password_accounts WHERE role='owner' AND revoked_at IS NULL").fetchone()
-    if owner and isinstance(pin,str) and not PIN_RE.fullmatch(pin):
+    if owner and isinstance(pin,str) and (db.get_setting(conn,"password_only","0")=="1" or not PIN_RE.fullmatch(pin)):
         password_auth.verify_password(conn, owner["username"], pin)
         return
     if db.get_setting(conn,"password_only","0")=="1":

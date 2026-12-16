@@ -1547,7 +1547,7 @@ function staffAccessPanel({accounts, staff}) {
     <p class="note">Owner only. Each action asks for your current Owner password or legacy PIN.</p>
     <label>Owner password or PIN to confirm each action <input name="confirmPin" type="password" inputmode="text" autocomplete="off"></label>
     <h3>Username / password accounts</h3>
-    <p>Choose a role and set a new private password (15–128 characters, including letters). Resetting revokes existing sessions.</p>
+    <p>Choose a role and set a new private password (6–128 characters). Resetting revokes existing sessions.</p>
     <label>Username <input name="loginUsername" autocomplete="off" maxlength="40"></label>
     <label>Display name <input name="loginName" maxlength="150"></label>
     <label>Role <select name="loginRole"><option value="cashier">Cashier</option><option value="cfo">CFO</option><option value="owner">Owner</option></select></label>
@@ -1582,7 +1582,7 @@ function staffAccessPanel({accounts, staff}) {
     try {
       if (button.hasAttribute('data-provision')) {
         const username=form.elements.loginUsername.value.trim(), password=form.elements.loginPassword.value;
-        if (!username || password.length<15) throw Error('Enter a username and a password of at least 15 characters.');
+        if (!username || password.length<6) throw Error('Enter a username and a password of at least 6 characters.');
         await menuRequest({action:'passwordProvision',pin,username,password,role:form.elements.loginRole.value,
           name:form.elements.loginName.value.trim(),staffId:form.elements.staffId.value},accessEndpoint);
         form.elements.loginPassword.value='';

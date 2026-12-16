@@ -65,7 +65,7 @@ def test_password_reset_logout_expiration(env):
 def test_lockout_and_weak_password_rejection(env):
     setup_accounts(env)
     assert not env.call(action="passwordProvision",pin=OWNER,username="weak_test",role="cfo",name="Test",
-                        password="12345678")["ok"]
+                        password="12345")["ok"]
     for _ in range(5):
         assert not login(env,"finance_test","incorrect password")["ok"]
     assert not login(env,"finance_test",CFO)["ok"]
@@ -80,3 +80,10 @@ def test_password_only_rollout_preserves_new_access(env):
     assert env.call(action="ownerMenu",pin=OWNER)["ok"]
     cashier=login(env,"cashier_test",CASHIER,**env.device)
     assert env.call(action="opsMenu",**env.device,**fields(cashier))["ok"]
+
+def test_six_character_password_policy(env):
+    setup_accounts(env)
+    assert env.call(action="passwordProvision",pin=OWNER,username="six_test",role="cfo",name="Six",password="abc123")["ok"]
+    assert login(env,"six_test","abc123")["ok"]
+    for bad in ("short","      "):
+        assert not env.call(action="passwordProvision",pin=OWNER,username="short_test",role="cfo",name="Short",password=bad)["ok"]

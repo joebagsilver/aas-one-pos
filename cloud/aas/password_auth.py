@@ -35,9 +35,9 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 def validate_password(password):
-    if not isinstance(password, str) or not 15 <= len(password) <= 128 or not any(c.isalpha() for c in password) or SESSION_RE.fullmatch(password):
+    if not isinstance(password, str) or not 6 <= len(password) <= 128 or password.isspace() or SESSION_RE.fullmatch(password):
         from .auth import Denied
-        raise Denied("Choose a new password of 15–128 characters; include letters; words and spaces are allowed.")
+        raise Denied("Choose a new password of 6–128 characters. Letters, numbers and spaces are allowed.")
 
 def provision(conn, username, role, name, password, *, staff_id=None):
     from .auth import Denied, new_uuid

@@ -138,7 +138,7 @@ def main(argv):
         if role=="cashier" and not any(s["id"]==staff_id and s["active"] and s["role"].strip().lower()=="cashier"
                                        for s in service.latest_menu(conn)["staff"]):
             sys.exit("Select an active cashier staff ID.")
-        pw = getpass.getpass("New password (15–128 characters): ")
+        pw = getpass.getpass("New password (6–128 characters): ")
         if pw != getpass.getpass("Repeat password: "):
             sys.exit("Passwords differ. Nothing changed.")
         with db.write(conn):
