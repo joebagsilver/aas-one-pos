@@ -1036,7 +1036,7 @@
     var input = f.querySelector('input');
     input.value = cart.color || '';
     input.addEventListener('input', function () { cart.color = input.value; });
-    model.closest('.field').insertAdjacentElement('afterend', f);
+    (document.getElementById('vehicleVariant') || model).closest('.field').insertAdjacentElement('afterend', f);   // after the variant, when shown
   }
 
   function install() {

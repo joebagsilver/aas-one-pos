@@ -151,6 +151,26 @@ def vehicle_model_key(model):
 VEHICLE_CLASSES = {vehicle_model_key(name): kind for name, kind in
                    json.loads(Path(__file__).with_name("vehicle_catalog.json").read_text()).items()}
 
+def expected_vehicle_class(menu, model):
+    key = vehicle_model_key(model)
+    overrides = {vehicle_model_key(name): kind for name, kind in menu.get("vehicleModels", {}).items()}
+    return overrides.get(key, VEHICLE_CLASSES.get(key))
+
+
+def approved_class_override(conn, menu, receipt):
+    """True when the receipt carries a valid Owner/CFO approval for its vehicle type."""
+    override, supplied = receipt.get("classOverride"), receipt.get("vehicleType")
+    if (not isinstance(override, dict) or override.get("vehicleType") != supplied
+            or not isinstance(supplied, str) or supplied not in menu.get("vehicleClasses", {})):
+        return False
+    try:
+        signed = auth.vehicle_class_approval(conn, receipt.get("menuVersion"), receipt.get("ticketId"),
+                                             receipt.get("model"), supplied)
+    except Denied:
+        return False
+    return auth.equal_text(override.get("approval"), signed)
+
+
 def check_receipt(conn, receipt):
     menu = version_menu(conn, receipt.get("menuVersion"))
     if not menu:
@@ -159,6 +179,8 @@ def check_receipt(conn, receipt):
     overrides = {vehicle_model_key(name): kind for name, kind in menu.get("vehicleModels", {}).items()}
     expected = overrides.get(key, VEHICLE_CLASSES.get(key))
     supplied = receipt.get("vehicleType")
+    if expected is not None and supplied != expected and approved_class_override(conn, menu, receipt):
+        expected = supplied
     if (expected is not None and supplied != expected) or (expected is None and ("vehicleModels" in menu or db.get_setting(conn, "password_only", "0") == "1")):
         return {"ok": False, "reason": "Vehicle model is unlisted or does not match the pricing class"}
     result = valid_order(menu, expected or supplied, receipt.get("items"), receipt.get("ticketId"),
@@ -466,7 +488,7 @@ def attach_payment_proof(conn, body, data_dir):
 # ---------------- Dispatcher (doPost) ----------------
 
 OWNER_ACTIONS = ("ownerMenu", "menuEdit", "approvePrice", "pairDevice", "voidSale", "weeklyIncentives",
-                 "approveWasherSplit", "issueAccess", "accountList", "revokeAccess", "changeOwnerPin",
+                 "approveWasherSplit", "approveVehicleClass", "issueAccess", "accountList", "revokeAccess", "changeOwnerPin",
                  "passwordAccountList", "passwordProvision", "passwordRevoke")
 
 
@@ -525,7 +547,8 @@ def handle(conn, body, *, data_dir, base_url):
     try:
         from . import password_auth
         standalone = db.get_setting(conn,"password_only","0")=="1"
-        operational = action in ("ownerMenu","menuEdit","approvePrice","voidSale","weeklyIncentives","approveWasherSplit")
+        operational = action in ("ownerMenu","menuEdit","approvePrice","voidSale","weeklyIncentives","approveWasherSplit",
+                                  "approveVehicleClass")
         pin = body.get("pin")
         if standalone and operational and isinstance(pin,str) and password_auth.SESSION_RE.fullmatch(pin):
             row = password_auth.session(conn,pin,("owner","cfo"))
@@ -593,6 +616,19 @@ def handle(conn, body, *, data_dir, base_url):
                 or sum(s["bps"] for s in shares) != 10000):
             raise AppError("Invalid washer split.")
         return {"proof": auth.washer_split_proof(conn, tid, shares)}
+    if action == "approveVehicleClass":
+        # Only the Owner (PIN or password session) or a CFO password session reaches this point.
+        menu = latest_menu(conn)
+        tid, model, kind, reason = body.get("ticketId"), body.get("model"), body.get("vehicleType"), body.get("reason")
+        expected = expected_vehicle_class(menu, model)
+        if (menu["version"] != body.get("version") or not isinstance(tid, str) or not TICKET_RE.fullmatch(tid)
+                or expected is None or not isinstance(kind, str) or kind not in menu["vehicleClasses"]
+                or kind == expected or not menu_text(reason) or len(reason.strip()) < 5):
+            raise AppError("This vehicle type override is not allowed.")
+        db.audit(conn, "vehicleClassOverride",
+                 f"{model}: {expected} -> {kind}. Reason: {reason.strip()}"[:400],
+                 role=actor["role"], name=actor["name"], target=tid)
+        return {"approval": auth.vehicle_class_approval(conn, menu["version"], tid, model, kind)}
     if action == "weeklyIncentives":
         return weekly_incentives(conn, body.get("saturday"))
     if action == "ownerMenu":
