@@ -12,8 +12,8 @@ Scope: backup verification only. No change to FONZ ERP, `main`, the cashier's ba
 | 4–5. Online backup, integrity, counts, SHA-256 | **PASS** | `integrity_check = ok`; SHA-256 `af080d536c0671e849a014765f917f3d53759fb9be6c74a25bc4131dbd4a0094` |
 | Off-Railway copy (to Mac) | **PASS** | Same SHA-256 after transfer; `verify` OK |
 | 6–7. Private Google Drive copy | **NOT DONE** | rclone sign-in refused by Google: `Error 403: rate_limit_exceeded` (twice). Private Drive folder created, empty |
-| 8. Isolated restore | **FAIL (checksum)** | Counts identical, `integrity_check = ok`, SHA-256 differs: `a27184a4…f28f4` |
-| **Overall** | **FAIL** | Stopped per instructions |
+| 8. Isolated restore | **PASS (after fix)** | First run failed on file SHA-256 only (SQLite version header). After the fix: counts identical, `integrity_check = ok`, content SHA-256 `7f6661668d29f777019969b371aea1f18fb864b0049ee703d72603fd378bd686` matches the backup |
+| **Overall** | **FAIL until the Drive copy is done** | Backup and restore verified; off-site Drive copy missing |
 
 ### Staging row counts (backup at 15:01 UTC)
 accounts 0 · audit_log 18 · devices 1 · events 0 · food_lines 0 · menu_changes 8 · menu_versions 4 ·
@@ -23,7 +23,7 @@ password_accounts 3 · password_sessions 7 · payment_proofs 0 · settings 4 · 
 Only 2 of 155,648 bytes differ: header offsets 98–99, the "SQLite version that last wrote the file"
 field (`3046001` in the container, `3049001` on the Mac doing the restore). Every data page is identical.
 The utility demands an exact file checksum, which a restore on a different SQLite version cannot meet.
-Fix options (not applied): run the restore test with SQLite 3.46.1, or compare a checksum of the
+Fix applied: `restore-test` now requires identical integrity, row counts and a content SHA-256 (sorted SQL dump of schema and rows); the file SHA-256 is still required for `verify` and the source backup. Earlier options: run the restore test with SQLite 3.46.1, or compare a checksum of the
 logical content (or of the file with header bytes 92–99 excluded) in addition to the file SHA-256.
 
 ### Cleanup

@@ -68,7 +68,10 @@ def test_backup_is_consistent_under_concurrent_writes(live, tmp_path):
     restored = tmp_path / "restore" / "aas.sqlite3"
     r = run("restore-test", dl, restored, manifest)
     assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout) == report
+    restored_report = json.loads(r.stdout)
+    assert restored_report["row_counts"] == report["row_counts"]
+    assert restored_report["content_match"] is True
+    assert restored_report["backup_sha256"] == report["sha256"]
 
 
 def test_tampered_backup_fails_verify(live, tmp_path):
@@ -89,3 +92,33 @@ def test_refuses_to_overwrite(live, tmp_path):
     target = tmp_path / "r.sqlite3"
     target.write_bytes(b"")
     assert run("restore-test", dst, target, str(dst) + ".manifest.json").returncode != 0
+
+
+def _load_script():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("vsb", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_content_digest_ignores_sqlite_version_header_but_not_data(live, tmp_path):
+    vsb = _load_script()
+    dst = tmp_path / "bk" / "aas.sqlite3"
+    assert run("backup", live, dst).returncode == 0
+    data = bytearray(dst.read_bytes())
+
+    other_version = tmp_path / "other_version.sqlite3"
+    v = bytearray(data)
+    v[96:100] = (3046001).to_bytes(4, "big")  # as written by an older SQLite
+    other_version.write_bytes(bytes(v))
+    assert vsb.digest(other_version) != vsb.digest(dst)
+    assert vsb.content_digest(other_version) == vsb.content_digest(dst)
+
+    changed = tmp_path / "changed.sqlite3"
+    changed.write_bytes(bytes(data))
+    c = db.connect(str(changed))
+    with db.write(c):
+        db.set_setting(c, "seed0", "different")
+    c.close()
+    assert vsb.content_digest(changed) != vsb.content_digest(dst)

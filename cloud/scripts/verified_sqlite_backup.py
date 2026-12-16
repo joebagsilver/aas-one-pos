@@ -24,6 +24,18 @@ def inspect(path):
         counts = {name: c.execute('SELECT count(*) FROM "' + name.replace('"', '""') + '"').fetchone()[0] for name in names}
     return {"integrity_check": "ok", "row_counts": counts, "sha256": digest(path)}
 
+def content_digest(path):
+    """SHA-256 of schema and rows, independent of the SQLite version that wrote the file."""
+    h = hashlib.sha256()
+    c = sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True)
+    try:
+        for line in sorted(c.iterdump()):
+            h.update(line.encode("utf-8"))
+            h.update(b"\n")
+    finally:
+        c.close()
+    return h.hexdigest()
+
 def backup(src, dst):
     src, dst = Path(src), Path(dst)
     if not src.is_file() or dst.exists():
@@ -51,10 +63,15 @@ def restore_test(src, target, manifest):
         with sqlite3.connect(str(target)) as destination:
             source.backup(destination)
     actual = inspect(target)
-    # SQLite backup may produce a byte-different but logically equivalent database;
-    # exact checksum matching is required here, so report failure rather than hiding it.
-    if actual != expected:
+    # The restored file's SHA-256 can differ from the backup's only because the header records the
+    # SQLite version that wrote it. Require identical integrity, row counts and content instead.
+    if actual["integrity_check"] != "ok" or actual["row_counts"] != expected["row_counts"]:
         raise RuntimeError(f"Restore mismatch: {actual} != {expected}")
+    source_content, restored_content = content_digest(src), content_digest(target)
+    if source_content != restored_content:
+        raise RuntimeError(f"Restore content mismatch: {restored_content} != {source_content}")
+    actual = {**actual, "backup_sha256": expected["sha256"], "content_sha256": restored_content,
+              "content_match": True, "file_sha256_match": actual["sha256"] == expected["sha256"]}
     return actual
 
 def main():
