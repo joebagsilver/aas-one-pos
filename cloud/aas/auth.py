@@ -120,7 +120,7 @@ def staff_access(conn, body, roles, latest_menu):
     if isinstance(key,str) and password_auth.SESSION_RE.fullmatch(key):
         if not isinstance(account_id, str) or not UUID_RE.fullmatch(account_id):
             raise Denied("Invalid or expired password session.")
-        device = verify_device(conn, body) if body.get("deviceId") else None
+        device = verify_device(conn, body) if body.get("deviceId") and db.get_setting(conn,"password_only","0")!="1" else None
         row = password_auth.session(conn,key,roles,account_id=account_id,device_id=device)
         name = password_auth.active_cashier(row,latest_menu) if row["role"]=="cashier" else row["name"]
         return {"role":row["role"],"name":name}
@@ -142,6 +142,15 @@ def staff_access(conn, body, roles, latest_menu):
 
 
 def cashier_access(conn, body, latest_menu):
+    if db.get_setting(conn,"password_only","0")=="1":
+        # The account session, not a registered browser, authorizes all POS transactions.
+        key = body.get("accessKey")
+        if key:
+            return staff_access(conn, body, ("owner","cfo","cashier"), latest_menu), None
+        from . import password_auth
+        token = body.get("ownerPin")
+        row = password_auth.session(conn, token, ("owner",))
+        return {"role":row["role"],"name":row["name"]}, None
     device = verify_device(conn, body)
     if body.get("ownerPin"):
         verify_pin(conn, body["ownerPin"])

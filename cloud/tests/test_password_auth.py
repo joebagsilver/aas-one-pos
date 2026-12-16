@@ -87,3 +87,33 @@ def test_six_character_password_policy(env):
     assert login(env,"six_test","abc123")["ok"]
     for bad in ("short","      "):
         assert not env.call(action="passwordProvision",pin=OWNER,username="short_test",role="cfo",name="Short",password=bad)["ok"]
+
+
+def test_standalone_sales_and_approvals_without_devices(env):
+    from aas import db
+    from test_api import sale
+    setup_accounts(env)
+    db.set_setting(env.conn,"password_only","1")
+    for username,password,role in (("owner_test",OWNER,"owner"),("finance_test",CFO,"cfo"),("cashier_test",CASHIER,"cashier")):
+        session=login(env,username,password)
+        assert session["ok"] and session["deviceFree"]
+        creds=fields(session)
+        receipt=sale(model="Toyota Vios")
+        event={"kind":"service","id":receipt["id"],"payload":receipt}
+        posted=env.call(action="pushEvents",**creds,events=[event])
+        assert posted["results"][0]["status"]=="POSTED"
+        again=env.call(action="pushEvents",**creds,events=[event])
+        assert again["results"][0]["status"]=="POSTED"
+        stored=env.conn.execute("SELECT device_id,staff FROM events WHERE client_uuid=?",(receipt["id"],)).fetchone()
+        assert stored["device_id"] is None and stored["staff"]==session["account"]["name"]
+        assert env.conn.execute("SELECT actor_role FROM audit_log WHERE action='saleSync' AND target=?",(receipt["id"],)).fetchone()[0]==role
+        approval=env.call(action="approvePrice",pin=session["accessKey"],version=1,ticketId=receipt["ticketId"],vehicle="sedan",line={"id":"wax","amount":900})
+        assert approval["ok"]==(role!="cashier")
+        assert env.call(action="voidSale",pin=session["accessKey"],kind="service",saleId=receipt["id"],reason="Test correction")["ok"]==(role!="cashier")
+        if role=="cashier":
+            assert not env.call(action="financeView",**creds,day="2026-12-12")["ok"]
+        else:
+            assert env.call(action="ownerMenu",pin=session["accessKey"])["ok"]
+        assert not env.call(action="passwordAccountList",pin=session["accessKey"])["ok"]
+    assert env.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]==3
+    assert not env.call(action="pushEvents",events=[event])["ok"]

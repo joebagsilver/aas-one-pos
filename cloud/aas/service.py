@@ -231,6 +231,7 @@ def record_event(conn, event, actor, device_id):
                          (event["id"], line["id"], int(line["qty"]), js_round(line["amount"] * 100),
                           data["createdAt"]))
     db.outbox(conn, kind, event["id"])
+    db.audit(conn, "saleSync", status, role=actor["role"], name=actor["name"], device=device_id, target=event["id"])
     return {"accepted": True, "status": status}
 
 
@@ -469,7 +470,7 @@ def handle(conn, body, *, data_dir, base_url):
         return password_auth.signout(conn, body.get("accessKey"))
     if action == "staffSignIn":
         account = auth.staff_access(conn, body, ("cashier", "cfo"), latest)
-        if account["role"] == "cashier":
+        if account["role"] == "cashier" and db.get_setting(conn,"password_only","0")!="1":
             auth.verify_device(conn, body)
         db.audit(conn, action, "ok", role=account["role"], name=account["name"], device=body.get("deviceId"))
         return {"account": account}
@@ -506,12 +507,21 @@ def handle(conn, body, *, data_dir, base_url):
     if action not in OWNER_ACTIONS:
         raise AppError("Unknown action.")
 
+    actor = {"role":"owner","name":"Owner"}
     try:
-        auth.verify_pin(conn, body.get("pin"), allow_session=False)
+        from . import password_auth
+        standalone = db.get_setting(conn,"password_only","0")=="1"
+        operational = action in ("ownerMenu","menuEdit","approvePrice","voidSale","weeklyIncentives","approveWasherSplit")
+        pin = body.get("pin")
+        if standalone and operational and isinstance(pin,str) and password_auth.SESSION_RE.fullmatch(pin):
+            row = password_auth.session(conn,pin,("owner","cfo"))
+            actor = {"role":row["role"],"name":row["name"]}
+        else:
+            auth.verify_pin(conn, pin, allow_session=False)
     except Denied as e:
         db.audit(conn, action, "denied: " + str(e), role="owner")
         raise
-    db.audit(conn, action, "ok", role="owner", name="Owner", device=body.get("deviceId"),
+    db.audit(conn, action, "ok", role=actor["role"], name=actor["name"], device=None if standalone else body.get("deviceId"),
              target=str(body.get("accountId") or body.get("saleId") or body.get("ticketId") or "")[:100] or None)
     if action == "passwordAccountList":
         rows = conn.execute("SELECT username,name,role,staff_id,revoked_at FROM password_accounts ORDER BY role,username").fetchall()
@@ -557,10 +567,10 @@ def handle(conn, body, *, data_dir, base_url):
         return {**auth.pair_device(conn, body.get("label")), "ops": ops_menu(conn),
                 "menu": public_menu(latest_menu(conn))}
     if action == "voidSale":
-        auth.verify_device(conn, body)
+        if not standalone: auth.verify_device(conn, body)
         return record_void(conn, body)
     if action == "approveWasherSplit":
-        auth.verify_device(conn, body)
+        if not standalone: auth.verify_device(conn, body)
         shares, tid = body.get("shares"), body.get("ticketId")
         if (not isinstance(tid, str) or not ID_RE.fullmatch(tid) or not isinstance(shares, list) or not shares
                 or len(shares) > 50

@@ -6,11 +6,11 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v25-approved-wash-menu';
+const CACHE = 'aas-one-pos-shell-v26-account-only-pos';
 const SHELL = [
   './',
   './index.html',
-  './aas-shell.js',
+  './aas-shell.js?v=26',
   './aas-signin.css',
   './img/signin-bg.jpg',
   './img/logo.png',
@@ -59,6 +59,13 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || !url.pathname.startsWith(new URL("./",self.registration.scope).pathname)) return; // Apps Script, Drive: untouched
   if (req.mode === 'navigate') { event.respondWith(networkFirst(req)); return; }
+  if (req.destination === 'script' || req.destination === 'style') {
+    event.respondWith((async()=>{
+      const cache = await caches.open(CACHE);
+      try {const res = await fetch(req,{cache:'no-store'});if(res.ok)await cache.put(req,res.clone());return res;}
+      catch {return (await cache.match(req))||Response.error();}
+    })());return;
+  }
   event.respondWith(staleWhileRevalidate(req));
 });
 

@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="AestheticAutoSpaPOS">
 <link rel="stylesheet" href="aas-signin.css">
-<script src="aas-shell.js"></script>
+<script src="aas-shell.js?v=26"></script>
 <style>
 :root{--bg:#090b0d;--surface:#15171a;--surface2:#1d2024;--line:#343638;--muted:#a6a9ad;--gold:#ffd24b;--gold2:#e4aa18;--white:#f9f9fa;--green:#90dcaf;--red:#ffaaa3;--radius:16px;color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--white);margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px;border-radius:11px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{cursor:not-allowed;opacity:.45}
@@ -58,7 +58,7 @@
 <button data-tab="food">F&amp;B Checkout</button>
 <button data-tab="chemicals">Chemical Movements</button>
 <button data-tab="settings"><span class="ico">⚙</span>Settings</button></div><div class="sidenote">AAS ONE POS • Offline queue<br>Use Export Backup to secure records.</div></aside>
-<main class="main"><button id="staffSignOut" class="btn" hidden>Sign out</button> <button id="staffAccounts" class="btn" hidden>Staff Access</button> <button type="button" class="btn" data-connection>Connect cashier device</button><p class="note" role="status" id="queueStatus"></p><p id="menuStatus" role="status" class="note"></p><div id="content"></div></main></div><div id="dialog"></div>
+<main class="main"><button id="staffSignOut" class="btn" hidden>Sign out</button> <button id="refreshPOS" type="button" class="btn">↻ Refresh / Update POS</button> <button id="staffAccounts" class="btn" hidden>Staff Access</button> <button type="button" class="btn" data-connection>Connect cashier device</button><p class="note" role="status" id="queueStatus"></p><p id="menuStatus" role="status" class="note"></p><div id="content"></div></main></div><div id="dialog"></div>
 <script>
 // Shared by the POS and Apps Script. Keep the two copies identical.
 function money(value) {
@@ -492,26 +492,31 @@ function adjustmentFields() {
       const row = addon(line.id);
       return `<div class="field" style="margin-bottom:10px"><label for="adjust-${line.id}">${esc(row.name)} · ${php(row.min)}–${php(row.max)}</label>
         <input id="adjust-${line.id}" data-adjust="${line.id}" type="number" step="0.01" min="${row.min}" value="${line.amount}">
-        <p class="note">Above ${php(row.max)} requires the Owner PIN.</p></div>`;
+        <p class="note">Above ${php(row.max)} requires Owner/CFO approval.</p></div>`;
     }).join('');
 }
 
+function managerSignedIn() {
+  return !!(access?.passwordSession && ['owner','cfo'].includes(access.role) && hostedPasswordPOS());
+}
 function pinDialog(title, submit) {
+  // Keep deliberate confirmation for financial changes, but do not ask a
+  // signed-in manager to enter a second password for operational actions.
+  const manager = managerSignedIn() && !/Staff Access|Authorize cashier device/.test(title);
   const root = document.getElementById('dialog');
   root.innerHTML = `<div class="modal-cover"><form class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-    <h2>${esc(title)}</h2><div class="field"><label for="ownerPin">Owner password or legacy PIN</label>
-    <input id="ownerPin" type="password" inputmode="text" autocomplete="off" required></div>
+    <h2>${esc(title)}</h2>${manager?'<p class="note">Confirm as ' + esc(access.name) + '</p>':'<div class="field"><label for="ownerPin">Owner password or legacy PIN</label><input id="ownerPin" type="password" inputmode="text" autocomplete="off" required></div>'}
     <p class="note" role="status"></p><div class="buttons"><button class="btn gold">Continue</button>
     <button type="button" class="btn" data-action="close">Cancel</button></div></form></div>`;
   const form = root.querySelector('form');
   const input = form.querySelector('input');
-  input.focus();
+  input?.focus();
   form.onsubmit = async event => {
     event.preventDefault();
     const button = form.querySelector('button');
     button.disabled = true;
-    const pin = input.value;
-    input.value = '';
+    const pin = manager ? access.accessKey : input.value;
+    if(input)input.value = '';
     try {
       const done = await submit(pin);
       if (form.isConnected) {
@@ -520,13 +525,13 @@ function pinDialog(title, submit) {
       }
     } catch (error) {
       form.querySelector('[role=status]').textContent = error.message;
-      input.focus();
+      input?.focus();
     } finally { button.disabled = false; }
   };
 }
 
 function onlineOwnerAction() {
-  if (navigator.onLine && access && access.role!=='cfo' && (accessEndpoint || pairing?.endpoint)) return true;
+  if (navigator.onLine && access && (access.role!=='cfo' || managerSignedIn()) && (accessEndpoint || pairing?.endpoint)) return true;
   alert('Menu edits and Owner price approvals are unavailable offline.');
   return false;
 }
@@ -623,7 +628,7 @@ function renderOwnerEditor(master) {
 }
 
 document.addEventListener('click', event => {
-  if (!event.target.closest('[data-action=ownerMenu]') || access?.role!=='owner' || !onlineOwnerAction()) return;
+  if (!event.target.closest('[data-action=ownerMenu]') || !(access?.role==='owner'||managerSignedIn()) || !onlineOwnerAction()) return;
   pinDialog('Open Owner Control Center', async pin => {
     const result = await menuRequest({action:'ownerMenu',pin});
     return () => renderOwnerEditor(result.menu);
@@ -674,7 +679,7 @@ transactionsTable = function(sales) {
 
 function startPOS(){
 try {
-  const cached = pairing && JSON.parse(localStorage.getItem(MENU_CACHE));
+  const cached = (pairing || access?.passwordSession) && JSON.parse(localStorage.getItem(MENU_CACHE));
   adoptMenu(cached || STARTER_MENU);
 } catch { adoptMenu(STARTER_MENU); }
 render();
@@ -708,7 +713,13 @@ function isGoogleEndpoint(value) {
     /^https:\/\/[a-z0-9.-]+(:\d+)?\/exec$/i.test(value);
 }
 
+function hostedPasswordPOS() { return location.protocol==='https:' && location.pathname.startsWith('/pos/'); }
+function hasPOSConnection() {
+  return !!(access && (access.passwordSession && hostedPasswordPOS() && accessEndpoint===location.origin+'/exec' ||
+    pairing?.endpoint===accessEndpoint));
+}
 function deviceFields() {
+  if(access?.passwordSession && hostedPasswordPOS())return accessFields();
   return {deviceId:pairing?.deviceId,token:pairing?.token,...accessFields()};
 }
 
@@ -733,13 +744,13 @@ function updateQueueStatus() {
   if (!node) return;
   const review = ['service','food','chemical'].reduce((count,kind)=>count+
     records(kind).filter(row=>row.syncError || row.ledgerStatus?.startsWith('REVIEW:')).length,0);
-  node.textContent = (pairing ? pairing.label : 'Cashier device not paired') + ' · ' +
+  node.textContent = (hasPOSConnection() ? (access?.name || 'Signed in') : 'Sign in to sync') + ' · ' +
     queued().length + ' waiting to sync · ' + review + ' for review' +
     (queueMessage ? ' · ' + queueMessage : '');
 }
 
 async function drainQueue() {
-  if (!access || !pairing || pairing.endpoint!==accessEndpoint || !navigator.onLine || sending || Date.now() < retryAt) return;
+  if (!hasPOSConnection() || !navigator.onLine || sending || Date.now() < retryAt) return;
   sending = true;
   try {
     let batch;
@@ -777,7 +788,7 @@ async function drainQueue() {
 }
 
 async function updateOperations() {
-  if (!access || !pairing || pairing.endpoint!==accessEndpoint) return;
+  if (!hasPOSConnection()) return;
   try {
     const response = await menuRequest({action:'opsMenu',...deviceFields()});
     if (response.ops.version === menu?.version) {
@@ -789,8 +800,8 @@ async function updateOperations() {
 }
 
 function ensureCashier() {
-  if (access && access.role!=='cfo' && pairing?.endpoint===accessEndpoint && menu) return true;
-  alert('Pair this device in Settings before recording live transactions.');
+  if (hasPOSConnection() && menu) return true;
+  alert('Sign in to the POS before recording live transactions.');
   return false;
 }
 
@@ -809,6 +820,7 @@ function makeReceiptNo(prefix,id) {
 }
 
 function pairScreen() {
+  if(hostedPasswordPOS()){alert('No device registration required. Sign in with your username and password.');return;}
   if (access?.role !== 'owner') { alert('Only the Owner can connect a cashier device.'); return; }   // 1.0.12
   if ((pairing && queued().length) || sending) {
     alert('Wait until all pending records sync before changing the connection.');
@@ -1039,7 +1051,7 @@ render = function() {
   else if (tab==='chemicals') main.innerHTML = renderChemicals();
   else {
     renderCore();
-    if (tab==='settings') main.insertAdjacentHTML('afterbegin',
+    if (tab==='settings' && !hostedPasswordPOS()) main.insertAdjacentHTML('afterbegin',
       '<button class="btn gold" style="margin-bottom:16px" data-action="pair">Connect cashier device</button>');
   }
   updateQueueStatus();
@@ -1172,7 +1184,7 @@ function setupCatalogEditor(form, json) {
           <label><input id="catalogStarts" type="checkbox" ${row.starts?'checked':''}> Use starting prices</label>
           <div id="catalogRange" ${row.starts?'':'hidden'}>
           ${number('Minimum price','min',row.min)}
-          ${number('Maximum price before Owner PIN','max',row.max)}
+          ${number('Maximum price before manager approval','max',row.max)}
           <small>Leave both blank to use the listed price. To allow a range, set both values and keep the minimum at or above every listed base price.</small></div>`;
       }
       if (row.category==='wash') {
@@ -1417,34 +1429,44 @@ document.addEventListener('click',async event=>{
 let access = null;
 let accessEndpoint = '';
 
-/* 1.0.10: Cashier stays signed in on the PAIRED cashier device until Sign Out.
-   Only cashier sessions are kept (next to the device token already stored here). Owner PIN and CFO
-   sessions are never stored; owner overrides keep asking for the PIN each time. */
-const SESSION_KEY = 'aas_cashier_session_v1';
-function clearCashierSession() { try { localStorage.removeItem(SESSION_KEY); } catch {} }
+// Keep account tokens, never the password. Managers retain the login in
+// their current browser tab across refresh; cashier sessions survive reopening.
+const SESSION_KEY='aas_cashier_session_v1';
+const MANAGER_SESSION_KEY='aas_manager_session_v1';
+function clearCashierSession() {
+  try {localStorage.removeItem(SESSION_KEY);sessionStorage.removeItem(MANAGER_SESSION_KEY);} catch {}
+}
 function saveCashierSession() {
   try {
-    if (access?.role === 'cashier' && pairing && pairing.endpoint === accessEndpoint) {
-      localStorage.setItem(SESSION_KEY, JSON.stringify({role:'cashier', name:access.name, accountId:access.accountId,
-        accessKey:access.accessKey, passwordSession:access.passwordSession, endpoint:accessEndpoint, deviceId:pairing.deviceId}));
-    } else clearCashierSession();
+    if(!access||!hasPOSConnection())return;
+    const saved={role:access.role,name:access.name,accountId:access.accountId,accessKey:access.accessKey,
+      passwordSession:access.passwordSession,expiresAt:access.expiresAt,endpoint:accessEndpoint,deviceId:pairing?.deviceId};
+    if(access.role==='cashier'){
+      sessionStorage.removeItem(MANAGER_SESSION_KEY);localStorage.setItem(SESSION_KEY,JSON.stringify(saved));
+    } else if(access.passwordSession && hostedPasswordPOS() && ['owner','cfo'].includes(access.role)){
+      localStorage.removeItem(SESSION_KEY);sessionStorage.setItem(MANAGER_SESSION_KEY,JSON.stringify(saved));
+    }
   } catch {}
 }
 function restoreCashierSession() {
   try {
-    const saved = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
-    if (!saved || saved.role !== 'cashier' || !pairing || saved.endpoint !== pairing.endpoint ||
-        saved.deviceId !== pairing.deviceId || !saved.accountId || !saved.accessKey) { clearCashierSession(); return false; }
-    access = {role:'cashier', name:saved.name, accountId:saved.accountId, accessKey:saved.accessKey,passwordSession:saved.passwordSession};
-    accessEndpoint = saved.endpoint;
-    actingStaff = saved.name;
-    tab = 'checkout';
-    return true;
-  } catch { clearCashierSession(); return false; }
+    const manager=JSON.parse(sessionStorage.getItem(MANAGER_SESSION_KEY)||'null');
+    const saved=manager||JSON.parse(localStorage.getItem(SESSION_KEY)||'null');
+    if(!saved||!['owner','cfo','cashier'].includes(saved.role)||!saved.accountId||!saved.accessKey||
+        (saved.expiresAt && saved.expiresAt*1000<=Date.now())||
+        !(saved.passwordSession&&hostedPasswordPOS()&&saved.endpoint===location.origin+'/exec' ||
+           saved.role==='cashier'&&pairing&&saved.endpoint===pairing.endpoint&&saved.deviceId===pairing.deviceId)){
+      clearCashierSession();return false;
+    }
+    access={role:saved.role,name:saved.name,accountId:saved.accountId,accessKey:saved.accessKey,
+      passwordSession:saved.passwordSession,expiresAt:saved.expiresAt};
+    if(saved.role==='owner')access.pin=saved.accessKey;
+    accessEndpoint=saved.endpoint;actingStaff=saved.name;tab='checkout';return true;
+  } catch {clearCashierSession();return false;}
 }
 // The server refused the stored cashier key (revoked, cashier made inactive): sign out on this device.
 function cashierKeyRefused(message) {
-  if (access?.role !== 'cashier' || !/Invalid or revoked access key|Invalid or expired password session|inactive in the staff list|Sign in with your staff access key|Sign in with your username and password/.test(message || '')) return;
+  if (!access || !/Invalid or revoked access key|Invalid or expired password session|inactive in the staff list|Sign in with your staff access key|Sign in with your username and password/.test(message || '')) return;
   clearCashierSession();
   access = null;
   setTimeout(() => { document.getElementById('dialog').innerHTML = ''; render(); }, 0);
@@ -1452,7 +1474,7 @@ function cashierKeyRefused(message) {
 const accessRender = render;
 
 function accessFields() {
-  if (access?.role==='owner') return {ownerPin:access.pin};
+  if (access?.role==='owner') return {ownerPin:access.pin,...(access.passwordSession?{accountId:access.accountId,accessKey:access.accessKey}:{})};
   if (!access) return {};
   return {accountId:access.accountId,accessKey:access.accessKey};
 }
@@ -1467,6 +1489,7 @@ function signInScreen() {
     <label><input name="showPassword" type="checkbox"> Show password</label>
     <button class="btn gold">Sign in</button><p role="status"></p></form>`;
   const form = main.querySelector('form');
+  if(hostedPasswordPOS()){form.elements.endpoint.value=location.origin+'/exec';form.elements.endpoint.closest('label').style.display='none';form.elements.role.value='password';form.elements.role.closest('label').style.display='none';}
   const changeMethod=()=>{const modern=form.elements.role.value==='password';form.querySelector('#usernameField').hidden=!modern;form.elements.username.required=modern;form.querySelector('#secretLabel').textContent=modern?'Password':form.elements.role.value==='owner'?'Owner PIN':'Staff access key';};
   form.elements.role.onchange=changeMethod;
   form.elements.showPassword.onchange=()=>{form.elements.secret.type=form.elements.showPassword.checked?'text':'password';};
@@ -1478,15 +1501,15 @@ function signInScreen() {
     const secret = data.get('secret');
     const status = form.querySelector('[role=status]');
     const submit = form.querySelector('button');
-    if (pairing && pairing.endpoint!==endpoint) {status.textContent='Use the configured POS URL on this device.';return;}
+    if (!hostedPasswordPOS() && pairing && pairing.endpoint!==endpoint) {status.textContent='Use the configured POS URL on this device.';return;}
     if (!isGoogleEndpoint(endpoint)) {status.textContent='Enter the server URL ending in /exec.';return;}
     submit.disabled=true;
     try {
       if (data.get('role')==='password') {
         if (new URL(endpoint).hostname==='script.google.com') throw Error('Password login requires the upgraded AAS server. Use your existing legacy login until cutover.');
-        const device = pairing?.endpoint===endpoint ? deviceFields() : {};
-        const {account, accountId, accessKey} = await menuRequest({action:'passwordSignIn',username:data.get('username').trim(),password:secret,...device},endpoint);
-        access={...account,accountId,accessKey,passwordSession:true};
+        const device = !hostedPasswordPOS() && pairing?.endpoint===endpoint ? deviceFields() : {};
+        const {account, accountId, accessKey, expiresAt} = await menuRequest({action:'passwordSignIn',username:data.get('username').trim(),password:secret,...device},endpoint);
+        access={...account,accountId,accessKey,expiresAt,passwordSession:true};
         if (account.role==='owner') access.pin=accessKey;
       } else if (data.get('role')==='owner') {
         await menuRequest({action:'ownerMenu',pin:secret},endpoint);
@@ -1500,10 +1523,10 @@ function signInScreen() {
       accessEndpoint=endpoint;
       actingStaff=access.name;
       saveCashierSession();
-      tab=access.role==='owner' && pairing?.endpoint!==endpoint ? (access.passwordSession?'finance':'settings') : 'checkout';
+      tab=hasPOSConnection()?'checkout':(access.role==='owner'?'settings':'finance');
       render();
-      if (access.role==='cfo' || tab==='finance') {tab='finance';render();await loadFinance();}
-      else if (pairing?.endpoint===endpoint) {void syncMenu().finally(()=>void drainQueue());}   // 1.0.10: background, POS already showing
+      if (!hasPOSConnection() && (access.role==='cfo' || tab==='finance')) {tab='finance';render();await loadFinance();}
+      else if (hasPOSConnection()) {void syncMenu().finally(()=>void drainQueue());}   // 1.0.10: background, POS already showing
     } catch (error) {status.textContent=error.message;}
     finally {submit.disabled=false;}
   };
@@ -1658,24 +1681,44 @@ function staffAccessPanel({accounts, staff}) {
 }
 
 render=function(){
-  const canOperate=access && ['owner','cashier'].includes(access.role);
+  const canOperate=access && ['owner','cashier','cfo'].includes(access.role);
   const owner=access?.role==='owner';
+  const manager=owner||managerSignedIn();
   const side=document.querySelector('.side');
   side.style.display=canOperate?'':'none';
   for (const button of side.querySelectorAll('[data-tab=settings],[data-tab=audit],[data-tab=reports],[data-tab=finance],[data-action=weeklyIncentives]')) {
-    button.style.display=owner?'':'none';
+    button.style.display=manager?'':'none';
   }
-  document.querySelector('[data-connection]').style.display=owner?'':'none';
+  document.querySelector('[data-connection]').style.display=owner&&!hostedPasswordPOS()?'':'none';
   document.getElementById('queueStatus').hidden=!canOperate;
   document.getElementById('menuStatus').hidden=!canOperate;
   document.getElementById('staffSignOut').hidden=!access;
   document.getElementById('staffAccounts').hidden=!owner;
   if (!access) {signInScreen();return;}
-  if (!owner && ['settings','audit','reports'].includes(tab)) tab='checkout';   // 1.0.12: owner-only screens
-  if (access.role==='cfo' || tab==='finance') {financeScreen();return;}
+  if (!manager && ['settings','audit','reports'].includes(tab)) tab='checkout';   // 1.0.12: owner-only screens
+  if (tab==='finance') {financeScreen();return;}
   accessRender();
 };
 
+document.getElementById('refreshPOS').onclick=async()=>{
+  if(!navigator.onLine){alert('Connect to the internet to download the latest POS update.');return;}
+  if(!currentTicket() && (cart.customerName||cart.plate||cart.model) &&
+    !confirm('Refresh POS? Unsaved service order details will be cleared. Saved sales are kept.'))return;
+  const b=document.getElementById('refreshPOS');b.disabled=true;b.textContent='Checking for update…';
+  saveCashierSession();
+  try {
+    await drainQueue();
+    if('serviceWorker' in navigator){
+      const registration=await navigator.serviceWorker.getRegistration();
+      if(registration){
+        await Promise.race([registration.update().catch(()=>{}),new Promise(resolve=>setTimeout(resolve,5000))]);
+        if(registration.installing||registration.waiting){
+          await Promise.race([new Promise(resolve=>navigator.serviceWorker.addEventListener('controllerchange',resolve,{once:true})),new Promise(resolve=>setTimeout(resolve,5000))]);
+        }
+      }
+    }
+  }finally{location.reload();}
+};
 document.getElementById('staffSignOut').onclick=()=>{
   if (access?.passwordSession) void menuRequest({action:'passwordSignOut',accessKey:access.accessKey},accessEndpoint).catch(()=>{});
   clearCashierSession();

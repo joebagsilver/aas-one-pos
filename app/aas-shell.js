@@ -874,7 +874,7 @@
           '<div><strong style="font-size:24px;color:#ffd24b">' + php(t.amount) + '</strong></div></div>' +
           '<div class="buttons"><button class="btn gold" data-action="payTicket" data-id="' + esc(t.id) + '">Receive Payment</button>' +
           '<button class="btn" data-assign="' + esc(t.id) + '">' + (who(t) ? 'Change detailer' : 'Assign detailer') + '</button>' +
-          (access && access.role === 'owner' ? '<button class="btn warn" data-action="cancelTicket" data-id="' + esc(t.id) + '">Cancel order</button>' : '') +
+          (access && (access.role === 'owner' || managerSignedIn()) ? '<button class="btn warn" data-action="cancelTicket" data-id="' + esc(t.id) + '">Cancel order</button>' : '') +
           '</div></div>';
       }).join('') : '<div class="empty">No cars waiting for payment.</div>') +
       (paid.length ? '<h2 style="margin-top:22px">Paid today (' + paid.length + ')</h2>' + paid.map(function (t) {
@@ -889,15 +889,15 @@
 
     // CFO may operate the cashier device too.
     window.ensureCashier = function () {
-      if (canOperate() && pairing && pairing.endpoint === accessEndpoint && menu) return true;
-      alert('Pair this device in Settings before recording live transactions.');
+      if (canOperate() && hasPOSConnection() && menu) return true;
+      alert('Sign in to the POS before recording live transactions.');
       return false;
     };
     window.showTickets = billing;
 
     // Orders are final once saved. Only the Owner can cancel one.
     window.cancelTicket = function (id) {
-      if (!access || access.role !== 'owner') { alert('Only the Owner can cancel a service order.'); return; }
+      if (!access || (access.role !== 'owner' && !managerSignedIn())) { alert('Only Owner/CFO can cancel a service order.'); return; }
       var t = db.tickets.find(function (x) { return x.id === id; });
       if (!t || t.status !== 'OPEN') return;
       var reason = prompt('Reason for cancelling ' + t.draft.plate + ' (' + t.draft.customerName + '):');
@@ -905,7 +905,7 @@
       if (reason.trim().length < 5) { alert('Enter a reason of at least 5 characters.'); return; }
       if (!confirm('Cancel the service order for ' + t.draft.plate + '? This cannot be undone.')) return;
       t.status = 'CANCELLED'; t.cancellationReason = reason.trim(); t.cancelledAt = new Date().toISOString();
-      trace('CANCELLED_REVIEW', t, 'Owner: ' + reason.trim());
+      trace('CANCELLED_REVIEW', t, access.name + ': ' + reason.trim());
       persist();
       if (activeTicketId === id) activeTicketId = null;
       render();
@@ -922,7 +922,7 @@
       if (access && !signedIn) {
         signedIn = true;
         if (tab === 'checkout') tab = 'home';
-        if (cfo && pairing && pairing.endpoint === accessEndpoint && typeof syncMenu === 'function') {
+        if (cfo && hasPOSConnection() && typeof syncMenu === 'function') {
           Promise.resolve(syncMenu()).then(function () { if (typeof drainQueue === 'function') drainQueue(); }).catch(function () {});
         }
       }
@@ -930,9 +930,9 @@
       var side = document.querySelector('.side');
       side.style.display = canOperate() ? '' : 'none';
       side.querySelectorAll('[data-tab=settings],[data-tab=audit],[data-tab=reports],[data-tab=finance],[data-action=weeklyIncentives]').forEach(function (b) {
-        b.style.display = owner || (cfo && b.getAttribute('data-tab') === 'finance') ? '' : 'none';
+        b.style.display = owner || (cfo && managerSignedIn()) || (cfo && b.getAttribute('data-tab') === 'finance') ? '' : 'none';
       });
-      document.querySelector('[data-connection]').style.display = owner ? '' : 'none';
+      document.querySelector('[data-connection]').style.display = owner && !hostedPasswordPOS() ? '' : 'none';
       document.getElementById('queueStatus').hidden = !canOperate();
       document.getElementById('menuStatus').hidden = !canOperate();
       document.getElementById('staffSignOut').hidden = !access;
@@ -940,7 +940,7 @@
       document.querySelectorAll('.side [data-tab]').forEach(function (n) { n.classList.toggle('active', n.dataset.tab === tab); });
       if (!access) { signInScreen(); return; }
       // 1.0.12: Settings (device pairing, backup), Audit and Reports are Owner-only, even if opened directly.
-      if (!owner && ['settings', 'audit', 'reports'].indexOf(tab) !== -1) tab = 'home';
+      if (!owner && !managerSignedIn() && ['settings', 'audit', 'reports'].indexOf(tab) !== -1) tab = 'home';
       if (tab === 'finance' && !owner && !cfo) tab = 'home';
       if (tab === 'finance') { financeScreen(); return; }
       if (tab === 'home') { dashboard(); return; }

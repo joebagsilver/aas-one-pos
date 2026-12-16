@@ -108,7 +108,8 @@ def signin(conn, body, latest_menu):
     device = None
     name = row["name"]
     if row["role"]=="cashier":
-        device = verify_device(conn, body)
+        if db.get_setting(conn,"password_only","0")!="1":
+            device = verify_device(conn, body)
         name = active_cashier(row, latest_menu)
     now = int(time.time())
     conn.execute("DELETE FROM password_sessions WHERE expires_at<=?", (now,))
@@ -118,7 +119,8 @@ def signin(conn, body, latest_menu):
                  (token_hash(token), row["id"], device, now+ttl, db.now_iso()))
     db.audit(conn,"passwordSignIn","ok",role=row["role"],name=name,device=device)
     return {"account":{"role":row["role"],"name":name,"username":row["username"]},
-            "accountId":row["id"],"accessKey":token,"expiresAt":now+ttl}
+            "accountId":row["id"],"accessKey":token,"expiresAt":now+ttl,
+            "deviceFree":db.get_setting(conn,"password_only","0")=="1"}
 
 def session(conn, token, roles, *, account_id=None, device_id=None):
     from .auth import Denied
@@ -128,7 +130,7 @@ def session(conn, token, roles, *, account_id=None, device_id=None):
                        "WHERE s.token_hash=? AND s.expires_at>? AND a.revoked_at IS NULL",
                        (token_hash(token), int(time.time()))).fetchone()
     if not row or row["role"] not in roles or (account_id is not None and row["id"]!=account_id) or (
-            row["role"]=="cashier" and (not device_id or row["device_id"]!=device_id)):
+            row["role"]=="cashier" and db.get_setting(conn,"password_only","0")!="1" and (not device_id or row["device_id"]!=device_id)):
         raise Denied("Invalid or expired password session.")
     return row
 
