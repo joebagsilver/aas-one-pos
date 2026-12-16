@@ -110,7 +110,8 @@ def test_content_digest_ignores_sqlite_version_header_but_not_data(live, tmp_pat
 
     other_version = tmp_path / "other_version.sqlite3"
     v = bytearray(data)
-    v[96:100] = (3046001).to_bytes(4, "big")  # as written by an older SQLite
+    current = int.from_bytes(data[96:100], "big")
+    v[96:100] = (3040000 if current != 3040000 else 3046001).to_bytes(4, "big")  # a different SQLite version
     other_version.write_bytes(bytes(v))
     assert vsb.digest(other_version) != vsb.digest(dst)
     assert vsb.content_digest(other_version) == vsb.content_digest(dst)

@@ -189,6 +189,13 @@ def approval(conn, version, ticket_id, vehicle, line) -> str:
     return _sign(conn, js_stringify([version, ticket_id, vehicle, line.get("id"), round_half_up(line["amount"] * 100)]))
 
 
+def vehicle_class_approval(conn, version, ticket_id, model, vehicle_type) -> str:
+    """Owner/CFO approval for one order's vehicle type override, bound to the
+    menu version, the order, the canonical model and the approved class."""
+    key = "".join(ch for ch in model.lower() if ch in "abcdefghijklmnopqrstuvwxyz0123456789") if isinstance(model, str) else None
+    return _sign(conn, js_stringify(["vehicle-class", version, ticket_id, key, vehicle_type]))
+
+
 def washer_split_proof(conn, ticket_id, shares) -> str:
     return _sign(conn, js_stringify(["washer-split", ticket_id, [[s.get("id"), s.get("bps")] for s in shares]]))
 
