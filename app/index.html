@@ -466,8 +466,8 @@ function adjustmentFields() {
 function pinDialog(title, submit) {
   const root = document.getElementById('dialog');
   root.innerHTML = `<div class="modal-cover"><form class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-    <h2>${esc(title)}</h2><div class="field"><label for="ownerPin">Owner PIN</label>
-    <input id="ownerPin" type="password" inputmode="numeric" autocomplete="off" required></div>
+    <h2>${esc(title)}</h2><div class="field"><label for="ownerPin">Owner password or legacy PIN</label>
+    <input id="ownerPin" type="password" inputmode="text" autocomplete="off" required></div>
     <p class="note" role="status"></p><div class="buttons"><button class="btn gold">Continue</button>
     <button type="button" class="btn" data-action="close">Cancel</button></div></form></div>`;
   const form = root.querySelector('form');
@@ -1393,7 +1393,7 @@ function saveCashierSession() {
   try {
     if (access?.role === 'cashier' && pairing && pairing.endpoint === accessEndpoint) {
       localStorage.setItem(SESSION_KEY, JSON.stringify({role:'cashier', name:access.name, accountId:access.accountId,
-        accessKey:access.accessKey, endpoint:accessEndpoint, deviceId:pairing.deviceId}));
+        accessKey:access.accessKey, passwordSession:access.passwordSession, endpoint:accessEndpoint, deviceId:pairing.deviceId}));
     } else clearCashierSession();
   } catch {}
 }
@@ -1402,7 +1402,7 @@ function restoreCashierSession() {
     const saved = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
     if (!saved || saved.role !== 'cashier' || !pairing || saved.endpoint !== pairing.endpoint ||
         saved.deviceId !== pairing.deviceId || !saved.accountId || !saved.accessKey) { clearCashierSession(); return false; }
-    access = {role:'cashier', name:saved.name, accountId:saved.accountId, accessKey:saved.accessKey};
+    access = {role:'cashier', name:saved.name, accountId:saved.accountId, accessKey:saved.accessKey,passwordSession:saved.passwordSession};
     accessEndpoint = saved.endpoint;
     actingStaff = saved.name;
     tab = 'checkout';
@@ -1411,7 +1411,7 @@ function restoreCashierSession() {
 }
 // The server refused the stored cashier key (revoked, cashier made inactive): sign out on this device.
 function cashierKeyRefused(message) {
-  if (access?.role !== 'cashier' || !/Invalid or revoked access key|inactive in the staff list|Sign in with your staff access key/.test(message || '')) return;
+  if (access?.role !== 'cashier' || !/Invalid or revoked access key|Invalid or expired password session|inactive in the staff list|Sign in with your staff access key|Sign in with your username and password/.test(message || '')) return;
   clearCashierSession();
   access = null;
   setTimeout(() => { document.getElementById('dialog').innerHTML = ''; render(); }, 0);
@@ -1428,22 +1428,34 @@ function signInScreen() {
   const main = document.getElementById('content');
   main.innerHTML = `<h1>AAS POS Sign In</h1><form class="panel stack" id="staffLogin">
     <label>Server URL <input name="endpoint" type="url" required value="${esc(pairing?.endpoint || accessEndpoint)}"></label>
-    <label>Access <select name="role"><option value="staff">Cashier / CFO access key</option><option value="owner">Owner PIN</option></select></label>
-    <label>PIN or access key <input name="secret" type="password" required autocomplete="off"></label>
+    <label>Sign-in method <select name="role"><option value="password">Username and password</option><option value="staff">Legacy cashier / CFO key</option><option value="owner">Legacy Owner PIN</option></select></label>
+    <label id="usernameField">Username <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label><span id="secretLabel">Password</span> <input name="secret" type="password" required autocomplete="current-password"></label>
+    <label><input name="showPassword" type="checkbox"> Show password</label>
     <button class="btn gold">Sign in</button><p role="status"></p></form>`;
   const form = main.querySelector('form');
+  const changeMethod=()=>{const modern=form.elements.role.value==='password';form.querySelector('#usernameField').hidden=!modern;form.elements.username.required=modern;form.querySelector('#secretLabel').textContent=modern?'Password':form.elements.role.value==='owner'?'Owner PIN':'Staff access key';};
+  form.elements.role.onchange=changeMethod;
+  form.elements.showPassword.onchange=()=>{form.elements.secret.type=form.elements.showPassword.checked?'text':'password';};
+  changeMethod();
   form.onsubmit = async event=>{
     event.preventDefault();
     const data = new FormData(form);
     const endpoint = data.get('endpoint').trim();
-    const secret = data.get('secret').trim();
+    const secret = data.get('secret');
     const status = form.querySelector('[role=status]');
     const submit = form.querySelector('button');
     if (pairing && pairing.endpoint!==endpoint) {status.textContent='Use the configured POS URL on this device.';return;}
     if (!isGoogleEndpoint(endpoint)) {status.textContent='Enter the server URL ending in /exec.';return;}
     submit.disabled=true;
     try {
-      if (data.get('role')==='owner') {
+      if (data.get('role')==='password') {
+        if (new URL(endpoint).hostname==='script.google.com') throw Error('Password login requires the upgraded AAS server. Use your existing legacy login until cutover.');
+        const device = pairing?.endpoint===endpoint ? deviceFields() : {};
+        const {account, accountId, accessKey} = await menuRequest({action:'passwordSignIn',username:data.get('username').trim(),password:secret,...device},endpoint);
+        access={...account,accountId,accessKey,passwordSession:true};
+        if (account.role==='owner') access.pin=accessKey;
+      } else if (data.get('role')==='owner') {
         await menuRequest({action:'ownerMenu',pin:secret},endpoint);
         access={role:'owner',name:'Owner',pin:secret};
       } else {
@@ -1455,9 +1467,9 @@ function signInScreen() {
       accessEndpoint=endpoint;
       actingStaff=access.name;
       saveCashierSession();
-      tab=access.role==='owner' && pairing?.endpoint!==endpoint ? 'settings' : 'checkout';
+      tab=access.role==='owner' && pairing?.endpoint!==endpoint ? (access.passwordSession?'finance':'settings') : 'checkout';
       render();
-      if (access.role==='cfo') await loadFinance();
+      if (access.role==='cfo' || tab==='finance') {tab='finance';render();await loadFinance();}
       else if (pairing?.endpoint===endpoint) {void syncMenu().finally(()=>void drainQueue());}   // 1.0.10: background, POS already showing
     } catch (error) {status.textContent=error.message;}
     finally {submit.disabled=false;}
@@ -1522,7 +1534,7 @@ async function loadFinance(saturday,weekly=false) {
    Cashiers and the CFO never reach this screen. */
 function accountScreen() {
   if (access?.role !== 'owner') { alert('Only the Owner can manage passcodes, staff keys and devices.'); return; }
-  pinDialog('Owner PIN required · Staff Access', async pin => {
+  pinDialog('Owner password or PIN · Staff Access', async pin => {
     const data = await menuRequest({action:'accountList', pin}, accessEndpoint);
     return () => staffAccessPanel(data);
   });
@@ -1532,9 +1544,18 @@ function staffAccessPanel({accounts, staff}) {
   if (access?.role !== 'owner') return;
   const root = document.getElementById('dialog');
   root.innerHTML = `<div class="modal-cover"><form class="modal"><h2>Staff Access</h2>
-    <p class="note">Owner only. Each action below asks for your current Owner PIN.</p>
-    <label>Owner PIN to confirm each action <input name="confirmPin" type="password" inputmode="numeric" autocomplete="off"></label>
-    <h3>Cashier and CFO keys</h3>
+    <p class="note">Owner only. Each action asks for your current Owner password or legacy PIN.</p>
+    <label>Owner password or PIN to confirm each action <input name="confirmPin" type="password" inputmode="text" autocomplete="off"></label>
+    <h3>Username / password accounts</h3>
+    <p>Choose a role and set a new private password (15–128 characters, including letters). Resetting revokes existing sessions.</p>
+    <label>Username <input name="loginUsername" autocomplete="off" maxlength="40"></label>
+    <label>Display name <input name="loginName" maxlength="150"></label>
+    <label>Role <select name="loginRole"><option value="cashier">Cashier</option><option value="cfo">CFO</option><option value="owner">Owner</option></select></label>
+    <label>New password <input name="loginPassword" type="password" autocomplete="new-password"></label>
+    <button class="btn" type="button" data-provision>Save or reset password account</button>
+    <button class="btn" type="button" data-listpassword>List password accounts</button>
+    <div id="passwordAccountList"></div>
+    <h3>Legacy cashier and CFO keys</h3>
     <label>Cashier <select name="staffId"><option value="">Choose an active cashier</option>
     ${staff.filter(row=>row.active && row.role.trim().toLowerCase()==='cashier').map(row=>`<option value="${esc(row.id)}">${esc(row.name)}</option>`).join('')}</select></label>
     <button class="btn" type="button" data-issue="cashier">Generate cashier key</button>
@@ -1551,15 +1572,29 @@ function staffAccessPanel({accounts, staff}) {
   const form = root.querySelector('form');
   form.onsubmit = event => event.preventDefault();
   form.onclick = async event => {
-    const button = event.target.closest('[data-issue],[data-revoke],[data-changepin]');
+    const button = event.target.closest('[data-issue],[data-revoke],[data-changepin],[data-provision],[data-listpassword],[data-revokepassword]');
     if (!button) return;
     const status = form.querySelector('[role=status]');
     const pinField = form.elements.confirmPin;
-    const pin = pinField.value.trim();
-    if (!pin) { status.textContent = 'Enter your current Owner PIN first.'; pinField.focus(); return; }
+    const pin = pinField.value;
+    if (!pin) { status.textContent = 'Enter your current Owner password or PIN first.'; pinField.focus(); return; }
     button.disabled = true;
     try {
-      if (button.dataset.revoke !== undefined) {
+      if (button.hasAttribute('data-provision')) {
+        const username=form.elements.loginUsername.value.trim(), password=form.elements.loginPassword.value;
+        if (!username || password.length<15) throw Error('Enter a username and a password of at least 15 characters.');
+        await menuRequest({action:'passwordProvision',pin,username,password,role:form.elements.loginRole.value,
+          name:form.elements.loginName.value.trim(),staffId:form.elements.staffId.value},accessEndpoint);
+        form.elements.loginPassword.value='';
+        status.textContent='Password account saved. Existing sessions revoked.';
+      } else if (button.hasAttribute('data-listpassword')) {
+        const {passwordAccounts}=await menuRequest({action:'passwordAccountList',pin},accessEndpoint);
+        form.querySelector('#passwordAccountList').innerHTML=passwordAccounts.map(row=>`<p>${esc(row.username)} · ${esc(row.role)} · ${row.revoked_at?'Revoked':'Active'} ${row.role==='owner'||row.revoked_at?'':`<button class="btn" type="button" data-revokepassword="${esc(row.username)}">Revoke</button>`}</p>`).join('');
+      } else if (button.hasAttribute('data-revokepassword')) {
+        if (!confirm('Revoke this password account and its sessions?')) return;
+        await menuRequest({action:'passwordRevoke',pin,username:button.dataset.revokepassword},accessEndpoint);
+        button.closest('p').remove();status.textContent='Password account revoked.';
+      } else if (button.dataset.revoke !== undefined) {
         if (!confirm('Revoke this access key?')) return;
         await menuRequest({action:'revokeAccess', pin, accountId:button.dataset.revoke}, accessEndpoint);
         button.closest('p').remove();
@@ -1585,7 +1620,7 @@ function staffAccessPanel({accounts, staff}) {
     } catch (error) {
       status.textContent = /Unknown action/.test(error.message) && button.hasAttribute('data-changepin')
         ? 'Update the Google Apps Script first (see the update notes), then change the PIN here.' : error.message;
-    } finally { pinField.value = ''; button.disabled = false; }
+    } finally { pinField.value = ''; form.elements.loginPassword.value=''; button.disabled = false; }
   };
 }
 
@@ -1609,6 +1644,7 @@ render=function(){
 };
 
 document.getElementById('staffSignOut').onclick=()=>{
+  if (access?.passwordSession) void menuRequest({action:'passwordSignOut',accessKey:access.accessKey},accessEndpoint).catch(()=>{});
   clearCashierSession();
   access=null;
   document.getElementById('dialog').innerHTML='';

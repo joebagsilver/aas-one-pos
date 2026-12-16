@@ -253,7 +253,7 @@
   // Cashier and CFO both sign in with their own access key; the key decides what opens.
   function splitAccessChoices(root) {
     root.querySelectorAll('#staffLogin select[name="role"]').forEach(function (select) {
-      if (select.dataset.aasSplit) return;
+      if (select.dataset.aasSplit || (select.form && select.form.elements.username)) return;
       select.dataset.aasSplit = '1';
       select.innerHTML =
         '<option value="staff">Cashier</option>' +
@@ -1263,3 +1263,4 @@
   function install() { wrap('finishFood', 'food'); }   // Billing payments open the drawer in the print block above
   window.addEventListener('load', function () { setTimeout(install, 50); setTimeout(install, 1500); });
 })();
+

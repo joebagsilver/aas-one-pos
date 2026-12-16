@@ -1,5 +1,7 @@
 """One-time server commands, run in a Railway shell:  python -m aas.admin <command>
 
+  set-password USERNAME ROLE NAME [STAFF_ID]  Create or reset a password privately (cashier requires active staff ID).
+  enable-password-only    Disable legacy PIN and staff keys after all roles have been tested.
   set-pin                 Set the Owner PIN (first time only; later use Change Owner PIN in the POS).
   import-menu FILE.json   Load menu version(s): one menu object or a list, each with version and updatedAt.
   import-sheet DIR        Load CSV exports of the Sheet tabs (Menu, MenuChanges, the 5 ledgers).
@@ -127,6 +129,29 @@ def main(argv):
     cmd, args = argv[0], argv[1:]
     if cmd == "set-pin":
         set_pin(conn)
+    elif cmd == "set-password":
+        from . import password_auth
+        if len(args) not in (3,4):
+            sys.exit("Usage: set-password USERNAME ROLE NAME [STAFF_ID]")
+        username, role, name = args[:3]
+        staff_id = args[3] if len(args)==4 else None
+        if role=="cashier" and not any(s["id"]==staff_id and s["active"] and s["role"].strip().lower()=="cashier"
+                                       for s in service.latest_menu(conn)["staff"]):
+            sys.exit("Select an active cashier staff ID.")
+        pw = getpass.getpass("New password (15–128 characters): ")
+        if pw != getpass.getpass("Repeat password: "):
+            sys.exit("Passwords differ. Nothing changed.")
+        with db.write(conn):
+            password_auth.provision(conn, username, role, name, pw, staff_id=staff_id)
+        print("Password account saved; previous sessions revoked.")
+    elif cmd == "enable-password-only":
+        roles = {r["role"] for r in conn.execute("SELECT role FROM password_accounts WHERE revoked_at IS NULL")}
+        if roles != {"owner","cfo","cashier"}:
+            sys.exit("All three active password roles are required before cutover.")
+        with db.write(conn):
+            db.set_setting(conn,"password_only","1")
+            db.audit(conn,"passwordOnlyCutover","ok",role="owner")
+        print("Password-only authentication enabled.")
     elif cmd == "import-menu":
         data = json.load(open(args[0], encoding="utf-8"))
         print("menu versions added:", import_menus(conn, data if isinstance(data, list) else [data]))
@@ -142,3 +167,4 @@ def main(argv):
 
 if __name__ == "__main__":
     main(sys.argv[1:])
+

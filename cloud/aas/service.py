@@ -450,7 +450,8 @@ def attach_payment_proof(conn, body, data_dir):
 # ---------------- Dispatcher (doPost) ----------------
 
 OWNER_ACTIONS = ("ownerMenu", "menuEdit", "approvePrice", "pairDevice", "voidSale", "weeklyIncentives",
-                 "approveWasherSplit", "issueAccess", "accountList", "revokeAccess", "changeOwnerPin")
+                 "approveWasherSplit", "issueAccess", "accountList", "revokeAccess", "changeOwnerPin",
+                 "passwordAccountList", "passwordProvision", "passwordRevoke")
 
 
 def handle(conn, body, *, data_dir, base_url):
@@ -459,6 +460,12 @@ def handle(conn, body, *, data_dir, base_url):
     action = body.get("action")
     latest = lambda: latest_menu(conn)  # noqa: E731
 
+    if action == "passwordSignIn":
+        from . import password_auth
+        return password_auth.signin(conn, body, latest)
+    if action == "passwordSignOut":
+        from . import password_auth
+        return password_auth.signout(conn, body.get("accessKey"))
     if action == "staffSignIn":
         account = auth.staff_access(conn, body, ("cashier", "cfo"), latest)
         if account["role"] == "cashier":
@@ -499,13 +506,34 @@ def handle(conn, body, *, data_dir, base_url):
         raise AppError("Unknown action.")
 
     try:
-        auth.verify_pin(conn, body.get("pin"))
+        auth.verify_pin(conn, body.get("pin"), allow_session=False)
     except Denied as e:
         db.audit(conn, action, "denied: " + str(e), role="owner")
         raise
     db.audit(conn, action, "ok", role="owner", name="Owner", device=body.get("deviceId"),
              target=str(body.get("accountId") or body.get("saleId") or body.get("ticketId") or "")[:100] or None)
+    if action == "passwordAccountList":
+        rows = conn.execute("SELECT username,name,role,staff_id,revoked_at FROM password_accounts ORDER BY role,username").fetchall()
+        return {"passwordAccounts":[dict(r) for r in rows], "staff":latest_menu(conn)["staff"]}
+    if action == "passwordProvision":
+        from . import password_auth
+        role, staff_id = body.get("role"), body.get("staffId")
+        if role=="cashier" and not any(s["id"]==staff_id and s["active"] and s["role"].strip().lower()=="cashier"
+                                        for s in latest_menu(conn)["staff"]):
+            raise AppError("Select an active cashier staff member.")
+        password_auth.provision(conn, body.get("username"), role, body.get("name"), body.get("password"), staff_id=staff_id)
+        return {"saved":True}
+    if action == "passwordRevoke":
+        username = body.get("username")
+        row = conn.execute("SELECT id,role FROM password_accounts WHERE username=?", (username,)).fetchone()
+        if not row or row["role"]=="owner":
+            raise AppError("Cannot revoke the Owner account.")
+        conn.execute("UPDATE password_accounts SET revoked_at=? WHERE id=?", (iso_now(),row["id"]))
+        conn.execute("DELETE FROM password_sessions WHERE account_id=?", (row["id"],))
+        return {"revoked":True}
     if action == "changeOwnerPin":
+        if conn.execute("SELECT 1 FROM password_accounts WHERE role='owner' AND revoked_at IS NULL").fetchone():
+            raise AppError("Use secure password administration; legacy PIN changes are disabled when password accounts are active.")
         new = body.get("newPin")
         if not isinstance(new, str) or not auth.PIN_RE.fullmatch(new):
             raise AppError("The new Owner PIN must be 8–20 digits.")
@@ -557,3 +585,4 @@ def handle(conn, body, *, data_dir, base_url):
             or line["amount"] <= row["max"] or not isinstance(tid, str) or not TICKET_RE.fullmatch(tid)):
         raise AppError("The current menu does not allow this approval.")
     return {"approval": auth.approval(conn, menu["version"], tid, body["vehicle"], line)}
+

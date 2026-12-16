@@ -88,6 +88,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
 
 def init(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    from . import password_auth
+    password_auth.init(conn)
 
 
 @contextmanager
@@ -128,3 +130,4 @@ def outbox(conn, source, row_key):
         "INSERT OR IGNORE INTO sheet_outbox(source,row_key,enqueued_at) VALUES(?,?,?)",
         (source, row_key, now_iso()),
     )
+

@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v21';
+const CACHE = 'aas-one-pos-shell-v22-password';
 const SHELL = [
   './',
   './index.html',
@@ -61,3 +61,4 @@ self.addEventListener('fetch', (event) => {
   if (req.mode === 'navigate') { event.respondWith(networkFirst(req)); return; }
   event.respondWith(staleWhileRevalidate(req));
 });
+
