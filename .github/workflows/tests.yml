@@ -1,0 +1,30 @@
+name: tests
+
+# Regression gate: run before any AAS POS build is deployed.
+on:
+  pull_request:
+  push:
+    branches: [main, "feature/**", "fix/**"]
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r cloud/requirements.txt pytest httpx
+      - run: python -m pytest -q tests
+        working-directory: cloud
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q tests/browser
