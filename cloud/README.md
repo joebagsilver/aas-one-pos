@@ -63,3 +63,36 @@ without an Owner catalog still accept unlisted models for existing clients and
 queued receipts. Once an Owner publishes a menu with a catalog, unknown model
 sales using that menu version are held for review. The catalog validates the
 model selected by the cashier and cannot identify a vehicle from its plate alone.
+
+
+## Password account upgrade (staged rollout)
+
+This upgrade adds case-insensitive usernames, independently salted PBKDF2 password hashes, server-side
+role checks, a five-failure lockout, expiring revocable sessions, and owner reauthentication for
+sensitive actions. Cashier sessions are tied to the paired device (30 days); Owner/CFO sessions
+expire after 12 hours and are held in browser memory. The Owner can create, reset, list and revoke
+staff password accounts in Staff Access. Owner passwords are re-entered for protected actions;
+legacy PIN/key auth remains intact until the explicit password-only cutover.
+
+For the isolated new backend, import **only the approved current menu/staff configuration**.
+The owner has declined historical sales migration: leave old Sheets and paid sale records untouched.
+Resolve any unpaid/open orders and unsynced records before switch-over. Do not import historical
+sales. Provision a fresh Owner account using the confidential shell prompt:
+
+- `python -m aas.admin set-password Julesbagtas owner "Jules Bagtas"`
+- `python -m aas.admin set-password Lykaoro cfo "Lyka Oro"`
+- `python -m aas.admin set-password Cashier cashier "Cashier" ACTIVE_CASHIER_STAFF_ID`
+
+Replace ACTIVE_CASHIER_STAFF_ID with the actual active cashier menu staff ID. Passwords are never
+arguments or hard-coded; choose new private passwords at the prompt. Do not re-use passwords
+previously shared in chat. The Owner can alternatively set staff accounts privately using the new
+Staff Access form after sign-in. Fresh backend provisioning requires an authorized server operator.
+
+The published GitHub Pages client must be configured to point to the verified NEW service
+`/exec` (built-in BACKEND in `app/aas-shell.js`) and published together with the bumped service worker
+only after staging validation. Do not change the existing cashier's URL or clear local queues prematurely.
+Test each role in an isolated browser, including iOS Safari and Android Chrome, test cashier pairing,
+offline queue and physical receipt printer, and confirm backups. Legacy app and server still work
+until cutover. After successful role and cashier testing and owner approval, the operator can run
+`python -m aas.admin enable-password-only` to disable old PIN/access key auth. This will invalidate
+legacy access paths, so never run it before the three roles and queued transactions are verified.

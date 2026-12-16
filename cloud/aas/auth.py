@@ -57,8 +57,22 @@ def store_owner_pin(conn, pin) -> None:
     db.set_setting(conn, "pin_locked_until", "0")
 
 
-def verify_pin(conn, pin) -> None:
-    """Same as Code.gs verifyPin. Failures are saved even though the request fails."""
+def verify_pin(conn, pin, *, allow_session=True) -> None:
+    # New owner sessions are bearer credentials for ordinary requests; sensitive actions
+    # still require the owner to re-enter a password (or legacy PIN).
+    from . import password_auth
+    if isinstance(pin, str) and password_auth.SESSION_RE.fullmatch(pin):
+        if not allow_session:
+            raise Denied("Re-enter your Owner password to continue.")
+        password_auth.session(conn, pin, ("owner",))
+        return
+    owner = conn.execute("SELECT username FROM password_accounts WHERE role='owner' AND revoked_at IS NULL").fetchone()
+    if owner and isinstance(pin,str) and not PIN_RE.fullmatch(pin):
+        password_auth.verify_password(conn, owner["username"], pin)
+        return
+    if db.get_setting(conn,"password_only","0")=="1":
+        raise Denied("Sign in with your Owner password.")
+    # Legacy PINs remain valid until password-only cutover is explicitly enabled.
     now = int(time.time() * 1000)
     if int(db.get_setting(conn, "pin_locked_until", "0") or 0) > now:
         raise Denied("Owner PIN temporarily locked. Try again later.")
@@ -102,6 +116,16 @@ def verify_device(conn, body) -> str:
 
 def staff_access(conn, body, roles, latest_menu):
     account_id, key = body.get("accountId"), body.get("accessKey")
+    from . import password_auth
+    if isinstance(key,str) and password_auth.SESSION_RE.fullmatch(key):
+        if not isinstance(account_id, str) or not UUID_RE.fullmatch(account_id):
+            raise Denied("Invalid or expired password session.")
+        device = verify_device(conn, body) if body.get("deviceId") else None
+        row = password_auth.session(conn,key,roles,account_id=account_id,device_id=device)
+        name = password_auth.active_cashier(row,latest_menu) if row["role"]=="cashier" else row["name"]
+        return {"role":row["role"],"name":name}
+    if db.get_setting(conn,"password_only","0")=="1":
+        raise Denied("Sign in with your username and password.")
     if not (isinstance(account_id, str) and UUID_RE.fullmatch(account_id)
             and isinstance(key, str) and KEY_RE.fullmatch(key)):
         raise Denied("Sign in with your staff access key.")
@@ -122,7 +146,10 @@ def cashier_access(conn, body, latest_menu):
     if body.get("ownerPin"):
         verify_pin(conn, body["ownerPin"])
         return {"role": "owner", "name": "Owner"}, device
-    return staff_access(conn, body, ("cashier", "cfo"), latest_menu), device
+    from . import password_auth
+    key = body.get("accessKey")
+    roles = ("cashier",) if isinstance(key,str) and password_auth.SESSION_RE.fullmatch(key) else ("cashier", "cfo")
+    return staff_access(conn, body, roles, latest_menu), device
 
 
 def issue_access(conn, body, latest):
@@ -161,3 +188,4 @@ def round_half_up(x) -> int:
     """JavaScript Math.round."""
     import math
     return int(math.floor(x + 0.5))
+
