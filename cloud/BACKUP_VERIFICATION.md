@@ -2,17 +2,33 @@
 
 Scope: backup verification only. No change to FONZ ERP, `main`, the cashier's backend URL, or existing sales.
 
-## Verdict
+## Verdict (updated 2026-12-16 15:10 UTC, staging run)
 
 | Step | Result | Evidence |
 |---|---|---|
 | 1. Utility inspected and tested | **PASS (local)** | `tests/test_verified_sqlite_backup.py`: 3 passed; full suite 21 passed |
-| 2. Staging DB and volume identified | **PARTIAL** | See "Staging target". File presence on the volume not yet seen |
-| 3. Maintenance procedure | **PREPARED, NOT RUN** | Below. Waiting for the owner to confirm a window |
-| 4–5. Online backup + integrity/counts/SHA-256 | **NOT RUN on staging** | Blocked: no SSH access to the container |
-| 6–7. Private Google Drive copy, download, verify | **NOT RUN** | Blocked: no authenticated Drive transfer set up |
-| 8. Isolated restore + compare | **PASS (local) / NOT RUN on staging** | Local only |
-| **Overall** | **FAIL — not yet verified on staging** | No staging backup exists that has been checked |
+| 2. Staging DB and volume identified | **PASS** | `aas-one-pos-v2`, `/data/aas.sqlite3` on `/dev/zd2640` (volume `aas-v2-data`, 923 MB) |
+| 3. Writes paused | **PASS** | `/health` identical at 14:57, 15:01 and after the backup; last DB write 14:12 UTC |
+| 4–5. Online backup, integrity, counts, SHA-256 | **PASS** | `integrity_check = ok`; SHA-256 `af080d536c0671e849a014765f917f3d53759fb9be6c74a25bc4131dbd4a0094` |
+| Off-Railway copy (to Mac) | **PASS** | Same SHA-256 after transfer; `verify` OK |
+| 6–7. Private Google Drive copy | **NOT DONE** | rclone sign-in refused by Google: `Error 403: rate_limit_exceeded` (twice). Private Drive folder created, empty |
+| 8. Isolated restore | **FAIL (checksum)** | Counts identical, `integrity_check = ok`, SHA-256 differs: `a27184a4…f28f4` |
+| **Overall** | **FAIL** | Stopped per instructions |
+
+### Staging row counts (backup at 15:01 UTC)
+accounts 0 · audit_log 18 · devices 1 · events 0 · food_lines 0 · menu_changes 8 · menu_versions 4 ·
+password_accounts 3 · password_sessions 7 · payment_proofs 0 · settings 4 · sheet_outbox 12 · voids 0
+
+### Restore failure cause
+Only 2 of 155,648 bytes differ: header offsets 98–99, the "SQLite version that last wrote the file"
+field (`3046001` in the container, `3049001` on the Mac doing the restore). Every data page is identical.
+The utility demands an exact file checksum, which a restore on a different SQLite version cannot meet.
+Fix options (not applied): run the restore test with SQLite 3.46.1, or compare a checksum of the
+logical content (or of the file with header bytes 92–99 excluded) in addition to the file SHA-256.
+
+### Cleanup
+Temporary Railway SSH key `aas-backup-temp-20261216` registered, used, removed, local files deleted.
+Backup copy left on the volume at `/data/verify/aas-20261216-1502Z.sqlite3` (+ manifest).
 
 ## Local test evidence
 
