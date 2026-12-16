@@ -15,7 +15,7 @@ Nothing here is merged, deployed, or pointed at by the cashier.
 | Tests | 41 pass (31 existing + 6 off-site + 4 backup utility). |
 | Railway variables on v2 | `AAS_DATA_DIR`, `AAS_SETUP_CODE`, `AAS_WORKERS`, `TZ` only. |
 
-## Phase 1 — off-site backups (deployed to staging; one owner approval left)
+## Phase 1 — off-site backups: PASS on staging (2026-12-17)
 
 - `backup-receiver/Code.gs` + `appsscript.json`: a standalone Apps Script in the owner's Google account. Scope
   `drive.file`: it can only touch files in its own private folder, never the production Sheet or other Drive files.
@@ -36,12 +36,12 @@ Status 2026-12-17 (verified):
 - `/data/verify/` deleted (4 named files + empty folder). Temporary SSH key removed from Railway and the Mac.
 - `backup-now`: local backup OK (7,387 bytes gz). Upload to Drive OK, checksum verified on arrival by the
   receiver and by Drive's own SHA-256. 2026-12-16 staging backup also uploaded (sha `af080d53…0094`).
-- NOT yet verified: download-back. The receiver needs Google permission `script.external_request` (it calls
-  only the Drive API, still limited to its own files). Until the owner approves it, `offsiteError` reports it.
-
-Owner step left: Apps Script editor → select `selfTest` → Run → Review permissions → Allow.
-Then: `python -m aas.offsite push` the 2026-12-16 backup (round-trip check) and confirm `/health` after the
-02:00 Manila nightly run shows `lastOffsite … verified` and empty `offsiteError`.
+- Owner approved the Drive API permission (2026-12-17 01:1x Manila). Receiver re-paired after `setup` was re-run;
+  Railway `BACKUP_SECRET` updated and confirmed equal to the Mac copy (compared, never printed).
+- Round-trip PASS: 2026-12-16 staging backup downloaded back from Drive, sha `af080d53…0094` matches; manifest too.
+- Server PASS: `backup-now` 17:16Z → `/health` `lastOffsite` "aas-2026-12-17.sqlite3.gz … verified,
+  sales-2026-12-16.csv … verified", `offsiteError` empty. Nightly run: 02:00 Manila, automatic.
+- Temporary SSH keys removed. Never run `setup` again unless re-pairing on purpose (it resets the secret).
 
 ## Phase 2 — Sheets copy: STOP, safety finding
 
