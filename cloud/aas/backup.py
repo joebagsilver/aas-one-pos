@@ -2,7 +2,8 @@
 
 SQLite online backup -> integrity_check -> gzip, keeping 14 daily and 8 weekly
 (Sunday) copies under /data/backups, plus a CSV of the day's posted sales.
-Off-site copy is not wired yet: it waits on the owner's choice of destination.
+Off-site: when BACKUP_RECEIVER_URL/BACKUP_SECRET are set, each backup and sales CSV is copied to the
+owner's private Google Drive and verified by downloading it back (aas/offsite.py).
 """
 import csv
 import gzip
@@ -13,7 +14,7 @@ import sqlite3
 import time
 from datetime import datetime, timedelta
 
-from . import db, service
+from . import db, offsite, service
 
 log = logging.getLogger("aas.backup")
 KEEP_DAILY, KEEP_WEEKLY = 14, 8
@@ -51,6 +52,29 @@ def run(data_dir, today=None) -> str:
     return final
 
 
+def run_and_copy(data_dir, today=None, client=None) -> dict:
+    """Backup, then off-site copy if configured. Records the outcome for /health."""
+    final = run(data_dir, today)
+    result = {"backup": final, "offsite": None}
+    if not (client or offsite.enabled()):
+        return result
+    c = db.connect(os.path.join(data_dir, "aas.sqlite3"))
+    try:
+        done = offsite.push_backup(os.path.dirname(final), final, client)
+        detail = ", ".join(f"{d['name']} sha256 {d['sha256'][:12]} verified" for d in done)
+        with db.write(c):
+            db.set_setting(c, "backup_last_offsite", f"{db.now_iso()} {detail}")
+            db.set_setting(c, "backup_offsite_error", "")
+        result["offsite"] = done
+        return result
+    except Exception as e:
+        with db.write(c):
+            db.set_setting(c, "backup_offsite_error", f"{db.now_iso()} {e}")
+        raise
+    finally:
+        c.close()
+
+
 def write_csv(conn, day, path):
     rows = conn.execute(
         "SELECT e.business_day, e.kind, e.receipt_no, e.payment, e.amount_cents, e.staff, e.device_time, e.client_uuid "
@@ -84,8 +108,8 @@ def loop(data_dir):
             nxt += timedelta(days=1)
         time.sleep((nxt - now).total_seconds())
         try:
-            path = run(data_dir)
-            log.info("backup ok %s", path)
+            out = run_and_copy(data_dir)
+            log.info("backup ok %s offsite %s", out["backup"], bool(out["offsite"]))
         except Exception as e:
             log.exception("backup failed")
             try:

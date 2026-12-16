@@ -160,7 +160,7 @@ def main(argv):
     elif cmd == "totals":
         totals(conn, args[0] if args else None)
     elif cmd == "backup-now":
-        print(backup.run(DATA_DIR))
+        print(json.dumps(backup.run_and_copy(DATA_DIR), indent=2))
     else:
         sys.exit(__doc__)
 

@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, RedirectResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, backup, db, mirror, service, fresh, menu_update
+from . import auth, backup, db, mirror, offsite, service, fresh, menu_update
 from .service import AppError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -145,7 +145,9 @@ def health():
                             "lastError": db.get_setting(c, "mirror_last_error")},
             "backup": {"last": db.get_setting(c, "backup_last"), "lastBytes": db.get_setting(c, "backup_last_bytes"),
                        "lastError": db.get_setting(c, "backup_last_error"),
-                       "lastOffsite": db.get_setting(c, "backup_last_offsite")}}
+                       "lastOffsite": db.get_setting(c, "backup_last_offsite"),
+                       "offsiteEnabled": offsite.enabled(),
+                       "offsiteError": db.get_setting(c, "backup_offsite_error")}}
 
 
 if FRESH_SETUP:
