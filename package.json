@@ -1,7 +1,7 @@
 {
   "name": "aas-one-pos",
   "productName": "AAS ONE POS",
-  "version": "1.0.11",
+  "version": "1.1.0",
   "description": "AAS ONE POS — Aesthetic Auto Spa cashier terminal (Electron + PWA)",
   "author": "Aesthetic Auto Spa",
   "private": true,
@@ -9,6 +9,8 @@
   "scripts": {
     "start": "electron .",
     "smoke": "node scripts/smoke.mjs",
+    "test": "node --test print-bridge/test/*.test.mjs",
+    "bridge": "node print-bridge/server.mjs",
     "serve:pwa": "node scripts/serve.mjs",
     "dist:win": "electron-builder --win nsis --x64",
     "dist:win:portable": "electron-builder --win portable --x64",

@@ -1063,144 +1063,371 @@
   window.addEventListener('load', install);
 })();
 
-/* 1.0.6: Direct thermal printing through the local print bridge (print-bridge/server.mjs, http://localhost:4000).
-   After a payment the receipt prints automatically; "Print" on a receipt reprints it. If the bridge is not
-   running, printing falls back to the normal print dialog. */
+/* 2.0 (printer integration): thermal printing through the local print bridge (print-bridge/server.mjs, http://localhost:4000).
+   - One receipt prints automatically after every payment (Billing → Receive Payment, lounge tab, F&B checkout),
+     with the cash drawer kick in the same job. Each receipt prints once: a second press asks before a REPRINT.
+   - Printer status pill (bottom right) checks the bridge every few seconds and says what to do when it is not ready.
+   - Printer panel: choose the printer, Test print, Open drawer, Reprint last receipt, Browser print.
+   - Bridge offline → the normal print dialog (browser / Electron) is the fallback. */
 (function () {
-  var BRIDGE = 'http://localhost:4000';
-  var last = null;   // receipt payload currently on screen
+  // Override only for testing a second bridge: localStorage 'aas.bridgeUrl' = 'http://localhost:4001'.
+  var BRIDGE = (function () { try { return localStorage.getItem('aas.bridgeUrl') || 'http://localhost:4000'; } catch (e) { return 'http://localhost:4000'; } })();
+  var PRINTED_KEY = 'aas.printedReceipts';
+  var last = null;          // receipt payload currently on screen
+  var lastPrinted = null;   // last receipt sent to the printer (for "Reprint last receipt")
   var justPaid = false;
+  var busy = false;         // a print job from this screen is running
+  var status = { state: 'checking', text: 'Checking printer…', health: null };
 
-  // Big bar on top of every receipt: PRINT CUSTOMER COPY + Done (the receipt can be long; buttons stay visible).
+  /* ---------- small helpers ---------- */
+  function req(path, opts, ms) {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, ms || 3000);
+    opts = opts || {};
+    if (ctl) opts.signal = ctl.signal;
+    opts.cache = 'no-store';
+    return fetch(BRIDGE + path, opts)
+      .then(function (r) { return r.json().catch(function () { return { ok: r.ok }; }); })
+      .then(function (j) { clearTimeout(t); return j; }, function (e) { clearTimeout(t); throw e; });
+  }
+  function post(path, body, ms) {
+    return req(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }, ms);
+  }
+  function printedMap() { try { return JSON.parse(localStorage.getItem(PRINTED_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function markPrinted(key) {
+    if (!key) return;
+    var m = printedMap(); m[key] = new Date().toISOString();
+    var keys = Object.keys(m).sort(function (a, b) { return m[a].localeCompare(m[b]); });
+    while (keys.length > 500) delete m[keys.shift()];
+    try { localStorage.setItem(PRINTED_KEY, JSON.stringify(m)); } catch (e) { /* storage full: bridge still de-duplicates */ }
+  }
+  function wasPrinted(key) { return !!(key && printedMap()[key]); }
+  function manila(iso) {
+    try { return new Date(iso).toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+    catch (e) { return iso; }
+  }
+  var round2 = function (n) { return Math.round(Number(n || 0) * 100) / 100; };
+
+  /* ---------- receipt payloads ---------- */
+  function payload(sale, food) {
+    var ticket = sale.ticketId ? (db.tickets || []).find(function (t) { return t.id === sale.ticketId; }) : null;
+    var foodTotal = food ? food.total : 0;
+    return {
+      key: sale.receiptNo + (food ? '+' + food.receiptNo : ''),
+      ticketNo: sale.ticketNo || '', receiptNo: sale.receiptNo || '', foodReceiptNo: food ? food.receiptNo : '',
+      date: manila(sale.createdAt), customerName: sale.customerName || '', plate: sale.plate || '', model: sale.model || '',
+      color: ticket && window.aasCarColor ? window.aasCarColor(ticket) : '',
+      vehicleType: (typeof types !== 'undefined' && types[sale.vehicleType]) || '',
+      cashier: sale.cashier || '',
+      items: (sale.items || []).map(function (i) { return { name: i.name, amount: i.amount }; }),
+      food: food ? food.items.map(function (i) { return { name: i.name, qty: i.qty, amount: i.amount }; }) : [],
+      total: round2(sale.total + foodTotal), status: sale.voidedAt ? 'VOIDED' : 'PAID', payment: sale.payment,
+      received: sale.payment === 'Cash' && sale.tendered != null ? round2(food ? Number(sale.tendered) + foodTotal : sale.tendered) : null,
+      change: sale.payment === 'Cash' && sale.change != null ? sale.change : null,
+      reference: sale.reference || ''
+    };
+  }
+  function foodPayload(sale) {
+    return {
+      key: sale.receiptNo, ticketNo: '', receiptNo: sale.receiptNo || '', date: manila(sale.createdAt), cashier: sale.cashier || '',
+      items: [], food: (sale.items || []).map(function (i) { return { name: i.name, qty: i.qty, amount: i.amount }; }),
+      total: sale.total, status: sale.voidedAt ? 'VOIDED' : 'PAID', payment: sale.payment,
+      received: sale.payment === 'Cash' ? sale.tendered : null, change: sale.payment === 'Cash' ? sale.change : null,
+      reference: sale.reference || ''
+    };
+  }
+
+  /* ---------- printing ---------- */
+  function note(text, bad) {
+    var d = document.querySelector('#dialog .modal');
+    if (!d) return;
+    var n = d.querySelector('.aas-print-note');
+    if (!n) {
+      n = document.createElement('p');
+      n.className = 'aas-print-note';
+      n.setAttribute('role', 'status');
+      var bar = d.querySelector('.aas-paybar');
+      if (bar) bar.appendChild(n); else d.appendChild(n);
+    }
+    n.style.cssText = 'font-weight:700;margin:8px 0 0;text-align:center;color:' + (bad ? '#ff9b9b' : '#9be39b');
+    n.textContent = text;
+  }
+  function browserPrint() {
+    var b = document.querySelector('#dialog [data-action=print]');
+    if (b) { b.dataset.aasFallback = '1'; b.click(); } else window.print();
+  }
+  // opts: { reprint, openDrawer, auto }
+  function printReceipt(p, opts) {
+    opts = opts || {};
+    if (!p) { browserPrint(); return Promise.resolve(false); }
+    if (busy) return Promise.resolve(false);
+    busy = true; refreshBar();
+    note(opts.reprint ? 'Reprinting…' : 'Printing receipt…');
+    var body = Object.assign({}, p, { reprint: !!opts.reprint, openDrawer: !!opts.openDrawer });
+    return post('/print-receipt', body, 60000).then(function (r) {
+      if (r && r.ok) {
+        markPrinted(p.key); lastPrinted = p;
+        note(r.duplicate ? '✓ Already printed — press REPRINT for another copy' : '✓ Receipt printed' + (r.via ? ' (' + r.via + ')' : ''));
+        return true;
+      }
+      var err = (r && r.error) || 'Printer error';
+      note('✗ ' + err + ' — fix it and press PRINT, or use Browser print.', true);
+      return false;
+    }, function () {
+      note('✗ Print bridge not reachable. ' + bridgeHelp() + ' Or press Browser print.', true);
+      return false;
+    }).then(function (ok) { busy = false; refreshBar(); void check(); return ok; });
+  }
+  function bridgeHelp() {
+    return /Win/.test(navigator.platform) ? 'Restart the cashier PC, or run print-bridge\\install-windows.cmd.'
+      : 'Restart the cashier Mac, or run print-bridge/install-mac.sh.';
+  }
+
+  /* ---------- receipt top bar ---------- */
   function topBar() {
     var modal = document.querySelector('#dialog .modal');
     if (!modal || !modal.querySelector('.receipt') || modal.querySelector('.aas-paybar')) return;
     var bar = document.createElement('div');
     bar.className = 'aas-paybar';
-    bar.innerHTML = (justPaid ? '<div class="aas-paid">✓ PAYMENT RECEIVED' + (last ? ' · ' + esc(last.plate) : '') + '</div>' : '') +
-      '<div class="aas-paybtns"><button type="button" class="btn gold" data-aas-print>🖨 PRINT CUSTOMER COPY</button>' +
-      '<button type="button" class="btn" data-action="close">Done</button></div>';
+    bar.innerHTML = (justPaid ? '<div class="aas-paid">✓ PAYMENT RECEIVED' + (last && last.plate ? ' · ' + esc(last.plate) : '') + '</div>' : '') +
+      '<div class="aas-paybtns"><button type="button" class="btn gold" data-aas-print></button>' +
+      '<button type="button" class="btn" data-action="close">Done</button></div>' +
+      '<div class="aas-paybtns aas-paybtns-small"><button type="button" class="btn" data-aas-browser-print>Browser print</button>' +
+      '<button type="button" class="btn" data-aas-printer-panel>Printer…</button></div>';
     modal.insertBefore(bar, modal.firstChild);
     modal.scrollTop = 0;
+    refreshBar();
+  }
+  function refreshBar() {
+    var b = document.querySelector('#dialog [data-aas-print]');
+    if (!b) return;
+    var again = last && wasPrinted(last.key);
+    b.disabled = busy;
+    b.textContent = busy ? '⏳ PRINTING…' : again ? '🖨 REPRINT CUSTOMER COPY' : '🖨 PRINT CUSTOMER COPY';
   }
 
-  function bridgeUp() {
-    var ctl = window.AbortController ? new AbortController() : null;
-    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 1200);
-    return fetch(BRIDGE + '/health', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) { clearTimeout(t); return !!(j && j.ok && j.connected); })
-      .catch(function () { clearTimeout(t); return false; });
+  /* ---------- printer status pill + panel ---------- */
+  function check() {
+    return req('/health', null, 2500).then(function (h) {
+      var p = h && h.printer;
+      if (!p) status = { state: 'warn', text: 'No receipt printer found', health: h,
+        help: 'Turn the printer on. Plug in its USB cable, or pair Bluetooth “Printer001”. Then choose it in Printer settings.' };
+      else if (!p.online) status = { state: 'warn', text: 'Printer offline · ' + p.label, health: h,
+        help: (p.detail || 'Printer is offline') + '. Check power, paper and the cable / Bluetooth.' };
+      else if (h.lastError) status = { state: 'warn', text: 'Printer problem · ' + p.label, health: h, help: h.lastError };
+      else status = { state: 'ok', text: 'Printer ready · ' + (h.via === 'bluetooth' ? 'Bluetooth' : 'USB'), health: h, help: p.label };
+    }, function () {
+      status = { state: 'down', text: 'Print bridge offline', health: null,
+        help: bridgeHelp() + ' If Chrome asks to allow access to devices on your local network, click Allow. Receipts use Browser print until then.' };
+    }).then(drawPill);
   }
-  function manila(iso) {
-    try { return new Date(iso).toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }); }
-    catch (e) { return iso; }
+  var pillCss = '#aas-print-pill{position:fixed;right:12px;bottom:12px;z-index:2147482000;border:0;border-radius:999px;padding:8px 14px;' +
+    'font:700 13px/1.2 system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.4);cursor:pointer;max-width:70vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '#aas-print-pill.ok{background:#1f6b35;color:#fff}#aas-print-pill.warn{background:#b7791f;color:#111}#aas-print-pill.down{background:#9b2c2c;color:#fff}' +
+    '#aas-print-pill.checking{background:#333;color:#ddd}' +
+    '#aas-print-panel{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:16px}' +
+    '#aas-print-panel form{background:#15171a;color:#f9f9fa;border:1px solid #343638;border-radius:16px;padding:22px;width:min(480px,100%);display:grid;gap:12px;font-family:inherit;max-height:92vh;overflow:auto}' +
+    '#aas-print-panel h2{margin:0;font-size:20px}#aas-print-panel label{display:grid;gap:6px;font-size:13px;color:#a6a9ad}' +
+    '#aas-print-panel select{min-height:44px;border-radius:11px;background:#1d2024;color:#f9f9fa;border:1px solid #343638;padding:0 10px}' +
+    '#aas-print-panel .row{display:flex;gap:8px;flex-wrap:wrap}#aas-print-panel .row button{flex:1}' +
+    '#aas-print-panel button{min-height:44px;border-radius:11px;padding:0 14px;border:1px solid #343638;background:#1d2024;color:#f9f9fa;font-weight:700}' +
+    '#aas-print-panel button.gold{background:#ffd24b;color:#111;border-color:#ffd24b}' +
+    '#aas-print-panel p{margin:0;font-size:13px;line-height:1.5;color:#c9ccd0}#aas-print-panel .msg{font-weight:700;min-height:1.5em}' +
+    '.aas-paybtns-small{margin-top:8px}.aas-paybtns-small .btn{min-height:40px!important;font-size:14px!important;font-weight:700!important}' +
+    '@media print{#aas-print-pill,#aas-print-panel{display:none!important}}';
+  function drawPill() {
+    if (!document.body) return;
+    if (!document.getElementById('aas-print-pill-css')) {
+      var st = document.createElement('style'); st.id = 'aas-print-pill-css'; st.textContent = pillCss; document.head.appendChild(st);
+    }
+    // Only for signed-in staff screens (hidden on the sign-in page).
+    var signedIn = !document.getElementById('staffLogin');
+    var pill = document.getElementById('aas-print-pill');
+    if (!pill) {
+      pill = document.createElement('button');
+      pill.id = 'aas-print-pill'; pill.type = 'button';
+      pill.addEventListener('click', openPanel);
+      document.body.appendChild(pill);
+    }
+    pill.hidden = !signedIn;
+    pill.className = status.state;
+    pill.textContent = (status.state === 'ok' ? '🟢 ' : status.state === 'checking' ? '… ' : '⚠️ ') + status.text;
+    pill.title = status.help || '';
+    var panelMsg = document.querySelector('#aas-print-panel .state');
+    if (panelMsg) panelMsg.textContent = status.text + (status.help ? ' — ' + status.help : '');
   }
-  function payload(sale, food) {
-    var ticket = sale.ticketId ? (db.tickets || []).find(function (t) { return t.id === sale.ticketId; }) : null;
-    var foodTotal = food ? food.total : 0;
-    var total = Math.round((sale.total + foodTotal) * 100) / 100;
-    return {
-      ticketNo: sale.ticketNo || '', receiptNo: sale.receiptNo || '', date: manila(sale.createdAt),
-      customerName: sale.customerName || '', plate: sale.plate || '', model: sale.model || '',
-      color: ticket && window.aasCarColor ? window.aasCarColor(ticket) : '',
-      vehicleType: (typeof types !== 'undefined' && types[sale.vehicleType]) || '',
-      cashier: sale.cashier || '',
-      detailer: sale.work && sale.work.staff ? sale.work.staff.map(function (p) { return p.name; }).join(' + ') : '',
-      items: (sale.items || []).map(function (i) { return { name: i.name, amount: i.amount }; }),
-      food: food ? food.items.map(function (i) { return { name: i.name, qty: i.qty, amount: i.amount }; }) : [],
-      total: total, status: sale.voidedAt ? 'VOIDED' : 'PAID', payment: sale.payment,
-      received: sale.payment === 'Cash' && sale.tendered != null ? (food ? Number(sale.tendered) + foodTotal : sale.tendered) : null,
-      change: sale.payment === 'Cash' && sale.change != null ? sale.change : null,
-      reference: sale.reference || ''
-    };
+  function openPanel() {
+    if (document.getElementById('aas-print-panel')) return;
+    var wrap = document.createElement('div');
+    wrap.id = 'aas-print-panel';
+    wrap.innerHTML = '<form role="dialog" aria-modal="true" aria-label="Receipt printer">' +
+      '<h2>Receipt printer</h2><p class="state"></p>' +
+      '<label>Printer<select name="printer"><option value="auto">Automatic (USB first, then Bluetooth)</option></select></label>' +
+      '<div class="row"><button type="button" class="gold" data-p="save">Save</button><button type="button" data-p="test">Test print</button></div>' +
+      '<div class="row"><button type="button" data-p="reprint">Reprint last receipt</button><button type="button" data-p="drawer">Open cash drawer</button></div>' +
+      '<div class="row"><button type="button" data-p="browser">Browser print</button><button type="button" data-p="close">Close</button></div>' +
+      '<p class="msg" role="status"></p>' +
+      '<p>58 mm paper, 32 characters per line. USB is used when the cable is in; otherwise Bluetooth. The bridge reconnects by itself when the printer is switched back on.</p>' +
+      '</form>';
+    document.body.appendChild(wrap);
+    drawPill();
+    var form = wrap.querySelector('form'), sel = form.querySelector('select'), msg = form.querySelector('.msg');
+    var say = function (t, bad) { msg.textContent = t; msg.style.color = bad ? '#ff9b9b' : '#9be39b'; };
+    req('/printers', null, 15000).then(function (d) {
+      (d.printers || []).forEach(function (p) {
+        var o = document.createElement('option');
+        o.value = p.id; o.textContent = p.label + (p.receipt ? '' : ' (not a receipt printer?)') + ' — ' + (p.online ? 'ready' : p.detail || 'offline');
+        sel.appendChild(o);
+      });
+      sel.value = d.selected || 'auto';
+    }, function () { say('Print bridge offline: ' + bridgeHelp(), true); });
+    wrap.addEventListener('click', function (e) { if (e.target === wrap) wrap.remove(); });
+    form.addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-p]');
+      if (!b) return;
+      var act = b.dataset.p;
+      if (act === 'close') { wrap.remove(); return; }
+      if (act === 'browser') { wrap.remove(); browserPrint(); return; }
+      if (act === 'reprint') {
+        var p = lastPrinted || last;
+        if (!p) { say('No receipt printed yet in this session. Open the receipt from Billing → Paid today.', true); return; }
+        say('Reprinting ' + (p.ticketNo || p.receiptNo) + '…');
+        post('/print-receipt', Object.assign({}, p, { reprint: true }), 60000)
+          .then(function (r) { r && r.ok ? say('✓ Reprinted') : say('✗ ' + ((r && r.error) || 'failed'), true); }, function () { say('✗ Print bridge offline', true); });
+        return;
+      }
+      b.disabled = true;
+      var done = function () { b.disabled = false; void check(); };
+      if (act === 'save') {
+        post('/config', { printer: sel.value }, 15000).then(function (r) {
+          var h = r && r.health;
+          say(h && h.printer ? '✓ Using ' + h.printer.label + (h.printer.online ? '' : ' (offline now)') : '✗ That printer is not available', !(h && h.printer && h.printer.online));
+        }, function () { say('✗ Print bridge offline', true); }).then(done);
+      } else if (act === 'test') {
+        say('Printing test slip…');
+        post('/test-print', {}, 60000).then(function (r) {
+          r && r.ok ? say('✓ Test slip sent' + (r.via ? ' to ' + r.via : '') + '. Both | marks at the edges must be visible.') : say('✗ ' + ((r && r.error) || 'failed'), true);
+        }, function () { say('✗ Print bridge offline', true); }).then(done);
+      } else if (act === 'drawer') {
+        post('/open-drawer', {}, 30000).then(function (r) {
+          r && r.ok ? say(r.drawer === 'disabled' ? 'Cash drawer is switched off in the bridge settings.' : '✓ Drawer signal sent. If it did not open, the drawer is not connected to the printer’s RJ11 port.')
+            : say('✗ ' + ((r && r.error) || 'failed'), true);
+        }, function () { say('✗ Print bridge offline', true); }).then(done);
+      }
+    });
   }
-  function send(p) {
-    return fetch(BRIDGE + '/print-receipt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) })
-      .then(function (r) { return r.json().catch(function () { return { ok: r.ok }; }); });
-  }
-  function note(text, bad) {
-    var d = document.querySelector('#dialog .modal');
-    if (!d) return;
-    var n = d.querySelector('.aas-print-note') || d.appendChild(document.createElement('p'));
-    n.className = 'aas-print-note';
-    n.style.cssText = 'font-weight:700;margin:6px 0;color:' + (bad ? '#ff9b9b' : '#9be39b');
-    n.textContent = text;
-  }
-  function printNow(p) {
-    note('Printing…');
-    return send(p).then(function (r) {
-      note(r && r.ok ? '✓ Sent to receipt printer' : 'Printer: ' + ((r && r.error) || 'failed'), !(r && r.ok));
-      return !!(r && r.ok);
-    }).catch(function () { note('Printer bridge not reachable', true); return false; });
-  }
+  window.aasPrinterPanel = openPanel;
+  window.aasOpenDrawer = function () { return post('/open-drawer', {}, 30000).catch(function () { return { ok: false }; }); };
 
+  /* ---------- hooks into the POS ---------- */
+  function keepFlags(from, to) { Object.keys(from).forEach(function (k) { to[k] = from[k]; }); return to; }
   function install() {
     if (typeof window.receiptModal === 'function' && !window.receiptModal.aasBridge) {
       var rm = window.receiptModal;
-      window.receiptModal = function (s) { last = s && s.items ? payload(s) : null; return rm.apply(this, arguments); };
+      window.receiptModal = keepFlags(rm, function (s) { last = s && s.items ? payload(s) : null; justPaid = false; return rm.apply(this, arguments); });
       window.receiptModal.aasBridge = true;
     }
+    if (typeof window.thermalReceipt === 'function' && !window.thermalReceipt.aasBridge) {
+      var tr = window.thermalReceipt;
+      window.thermalReceipt = keepFlags(tr, function (sale, kind) {
+        last = sale && sale.items ? (kind === 'food' ? foodPayload(sale) : payload(sale)) : null; justPaid = false;
+        return tr.apply(this, arguments);
+      });
+      window.thermalReceipt.aasBridge = true;
+    }
     if (typeof window.completeSale === 'function' && !window.completeSale.aasBridge) {
-      var pay = window.completeSale;
+      var pay = window.completeSale, paidAt = 0;
       var wrapped = function () {
+        // Double tap on Receive Payment: the tap right after a payment is ignored (no second sale, no error popup).
+        if (Date.now() - paidAt < 2500) return;
         var t = typeof currentTicket === 'function' ? currentTicket() : null;
-        var started = new Date(Date.now() - 2000).toISOString();
+        var foodBefore = ((db.operations && db.operations.food) || []).length;
         var out = pay.apply(this, arguments);
         var paid = t && db.tickets.find(function (x) { return x.id === t.id; });
         if (paid && paid.status === 'PAID') {
           var sale = db.sales.find(function (s) { return s.id === paid.saleId; });
-          var food = ((db.operations && db.operations.food) || []).filter(function (f) { return f.createdAt >= started; }).pop() || null;
+          // Lounge tab paid with the wash: the F&B record written during this payment.
+          var foods = (db.operations && db.operations.food) || [];
+          var food = foods.length > foodBefore ? foods[foods.length - 1] : null;
+          paidAt = Date.now();
           if (sale) {
             last = payload(sale, food); justPaid = true; topBar();
-            // 1.0.9: on Receive Payment → 1) open the cash drawer, 2) print the customer copy automatically.
             var p1 = last;
-            (window.aasOpenDrawer ? window.aasOpenDrawer() : Promise.resolve())
-              .then(function () { return bridgeUp(); })
-              .then(function (up) { if (up && p1) printNow(p1); else note('Printer not reachable - press PRINT CUSTOMER COPY', true); });
+            // One job: drawer kick + customer copy. Printed once per receipt (bridge and this device both check).
+            if (!wasPrinted(p1.key)) void printReceipt(p1, { openDrawer: true, auto: true });
           }
         }
         return out;
       };
+      keepFlags(pay, wrapped);
       wrapped.aasBridge = wrapped.aasSimple = wrapped.aasTab = true;
       window.completeSale = wrapped;
     }
+    if (typeof window.finishFood === 'function' && !window.finishFood.aasBridge) {
+      var ff = window.finishFood, foodPaidAt = 0;
+      var fw = function () {
+        if (Date.now() - foodPaidAt < 2500) return;   // double tap on F&B checkout
+        var list = function () { return (db.operations && db.operations.food) || []; };
+        var before = list().length;
+        var out = ff.apply(this, arguments);
+        if (list().length > before) {
+          var sale = list()[list().length - 1];
+          foodPaidAt = Date.now();
+          last = foodPayload(sale); justPaid = true; topBar();
+          if (!wasPrinted(last.key)) void printReceipt(last, { openDrawer: sale.payment === 'Cash', auto: true });
+        }
+        return out;
+      };
+      keepFlags(ff, fw);
+      fw.aasBridge = fw.aasDrawer = true;
+      window.finishFood = fw;
+    }
   }
 
-  // "Print" on a receipt → thermal printer when the bridge is running.
   window.addEventListener('click', function (e) {
-    var big = e.target.closest && e.target.closest('#dialog [data-aas-print]');
-    if (big) {
-      e.preventDefault();
-      var p0 = last, fallback = document.querySelector('#dialog [data-action=print]');
-      bridgeUp().then(function (up) {
-        if (up && p0) printNow(p0);
-        else if (fallback) { fallback.dataset.aasFallback = '1'; fallback.click(); }
-        else window.print();
-      });
-      return;
+    if (!e.target.closest) return;
+    if (e.target.closest('#dialog [data-aas-printer-panel]')) { e.preventDefault(); openPanel(); return; }
+    if (e.target.closest('#dialog [data-aas-browser-print]')) { e.preventDefault(); browserPrint(); return; }
+    var big = e.target.closest('#dialog [data-aas-print]');
+    var b = big || e.target.closest('#dialog [data-action=print]');
+    if (!b) return;
+    if (!big) {
+      if (b.dataset.aasFallback) { delete b.dataset.aasFallback; return; }   // our own fallback click → normal print dialog
+      if (!last || !document.querySelector('#dialog .receipt')) return;       // not a receipt (e.g. reports): untouched
     }
-    var b = e.target.closest && e.target.closest('#dialog [data-action=print]');
-    if (!b || !last || !document.querySelector('#dialog .receipt')) return;
-    if (b.dataset.aasFallback) { delete b.dataset.aasFallback; return; }
     e.preventDefault(); e.stopImmediatePropagation();
     var p = last;
-    bridgeUp().then(function (up) {
-      if (up) printNow(p);
-      else { b.dataset.aasFallback = '1'; b.click(); }
-    });
+    if (!p) { browserPrint(); return; }
+    var again = wasPrinted(p.key);
+    if (again && !confirm('This receipt was already printed.\n\nPrint another copy? It will be marked REPRINT.')) return;
+    if (status.state === 'down') {
+      // Bridge offline: check once more, then fall back to the print dialog.
+      check().then(function () { if (status.state === 'down') browserPrint(); else void printReceipt(p, { reprint: again }); });
+      return;
+    }
+    void printReceipt(p, { reprint: again });
   }, true);
 
+  function loop() {
+    check().then(function () { setTimeout(loop, status.state === 'ok' ? 8000 : 4000); });
+  }
   function start() {
     install();
-    // Close / leave the receipt → forget it.
     var dlg = document.getElementById('dialog');
     if (dlg && window.MutationObserver) new MutationObserver(function () {
       if (!dlg.querySelector('.receipt')) { last = null; justPaid = false; } else topBar();
     }).observe(dlg, { childList: true, subtree: true });
+    drawPill();
+    if (window.MutationObserver) new MutationObserver(function () {
+      var pill = document.getElementById('aas-print-pill');
+      var signedIn = !document.getElementById('staffLogin');
+      if (pill && pill.hidden === signedIn) drawPill();
+    }).observe(document.getElementById('content') || document.body, { childList: true });
+    loop();
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) void check(); });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
-  window.addEventListener('load', install);
+  window.addEventListener('load', function () { install(); setTimeout(install, 50); setTimeout(install, 1500); });
 })();
 
 /* 1.0.6: Service Order screen has no payment options — payment is taken in Billing only. */
@@ -1221,45 +1448,4 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
   window.addEventListener('load', install);
-})();
-
-/* 1.0.8 / 1.0.9: Cash drawer — opens through the receipt printer's drawer port whenever a payment is received
-   (Billing → Receive Payment, and F&B checkout), any payment method. Reprints never open it.
-   Needs the print bridge (POST http://localhost:4000/open-drawer). window.aasOpenDrawer() opens it by hand. */
-(function () {
-  var BRIDGE = 'http://localhost:4000';
-  function openDrawer() {
-    return fetch(BRIDGE + '/open-drawer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-      .then(function (r) { return r.json().catch(function () { return { ok: r.ok }; }); })
-      .catch(function () { return { ok: false }; });
-  }
-  window.aasOpenDrawer = openDrawer;
-  function list(kind) {
-    if (typeof db === 'undefined' || !db) return [];
-    if (kind === 'food') return (db.operations && db.operations.food) || [];
-    return db.sales || [];
-  }
-  function draft() { try { return typeof foodDraft !== 'undefined' ? foodDraft : null; } catch (e) { return null; } }
-  function wrap(name, kind) {
-    var f = window[name];
-    if (typeof f !== 'function' || f.aasDrawer) return;
-    var w = function () {
-      var seen = {};
-      list(kind).forEach(function (x) { if (x && x.id) seen[x.id] = 1; });
-      var d0 = draft(), cashFood = kind === 'food' && !!d0;
-      var out = f.apply(this, arguments);
-      Promise.resolve(out).then(function () {
-        var cash = kind === 'food'
-          ? cashFood && draft() !== d0   // F&B: the order went through (checkout resets the draft)
-          : list(kind).some(function (x) { return x && x.id && !seen[x.id] && x.payment === 'Cash' && !x.voidedAt; });
-        if (cash) openDrawer();
-      }).catch(function () {});
-      return out;
-    };
-    Object.keys(f).forEach(function (k) { w[k] = f[k]; });   // keep the other wrappers' flags
-    w.aasDrawer = true;
-    window[name] = w;
-  }
-  function install() { wrap('finishFood', 'food'); }   // Billing payments open the drawer in the print block above
-  window.addEventListener('load', function () { setTimeout(install, 50); setTimeout(install, 1500); });
 })();
