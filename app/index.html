@@ -1588,6 +1588,7 @@ async function syncLiveOrders(){
       (t.status==='CANCELLED'&&localDate(t.cancelledAt)===manilaDay()))
     .map(t=>({id:t.id,status:t.status,createdAt:t.createdAt,
       ticketNo:String(t.ticketNo||'').slice(0,100),plate:String(t.draft?.plate||'').slice(0,40),
+      customerName:String(t.draft?.customerName||'').slice(0,120),
       vehicle:String(t.draft?.model||'').slice(0,120),
       services:(t.items||[]).map(x=>x.name).join(' + ').slice(0,300),
       detailers:(t.work?.staff||[]).map(x=>x.name).join(' + ').slice(0,250)}))
@@ -1616,7 +1617,7 @@ async function refreshLiveOrders(root,token){
     if(!Array.isArray(response.orders))throw Error('Live order data unavailable');
     const rows=response.orders;
     panel.innerHTML='<h2>Open wash orders · '+rows.length+'</h2><p class="note">Assigned orders are marked assigned / in wash, not confirmed physically washing. Updated '+esc(new Date(response.serverTime).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila'}))+'</p>'+
-      (rows.map(t=>{const stale=Date.now()-Date.parse(t.lastSeenAt)>60000;return '<div class="line"><span><b>'+esc(t.plate)+' · '+esc(t.vehicle)+'</b><small>'+esc(t.ticketNo)+' · '+esc(t.services)+' · '+esc(t.detailers||'Unassigned')+'</small><small>'+esc(stale?'STALE — cashier last seen '+humanDate(t.lastSeenAt):(t.detailers?'ASSIGNED / IN WASH':'WAITING FOR ASSIGNMENT'))+'</small></span></div>';}).join('')||'<p class="note">No synced open orders. Unsynced or legacy-device orders may not appear.</p>');
+      (rows.map(t=>{const stale=Date.now()-Date.parse(t.lastSeenAt)>60000;return '<div class="line"><span><b>'+esc(t.customerName||'Client name unavailable')+'</b><small>'+esc(t.plate)+' · '+esc(t.vehicle)+'</small><small>'+esc(t.ticketNo)+' · '+esc(t.services)+' · '+esc(t.detailers||'Unassigned')+'</small><small>'+esc(stale?'STALE — cashier last seen '+humanDate(t.lastSeenAt):(t.detailers?'ASSIGNED / IN WASH':'WAITING FOR ASSIGNMENT'))+'</small></span></div>';}).join('')||'<p class="note">No synced open orders. Unsynced or legacy-device orders may not appear.</p>');
   }catch(error){if(root.isConnected&&access?.accessKey===token)panel.innerHTML='<h2>Open wash orders</h2><p class="note">Live monitoring unavailable: '+esc(error.message)+'</p>';}
 }
 
@@ -1663,7 +1664,7 @@ async function refreshManagerDashboard(){
       ['Voided sales',String(summary.voidCount)]
     ].map(([label,value])=>`<div class="metric"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
     root.querySelector('#managerSalesBreakdown').innerHTML='<h2>Payment breakdown</h2>'+(['Cash','GCash','Maya','Card'].map(method=>`<div class="line"><span>${method}</span><b>${moneyCents(summary.paymentCents[method]||0)}</b></div>`).join(''));
-    root.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2>'+(result.sales.slice(-15).reverse().map(row=>`<div class="line"><span>${esc(row.receipt)}<small>${esc(row.staff)} · ${esc(row.method)} · ${row.kind==='service'?'Auto Spa':'F&B'}</small></span><b>${php(row.amount)}</b></div>`).join('')||'<p class="note">No posted sales for this date.</p>');
+    root.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2>'+(result.sales.slice(-15).reverse().map(row=>`<div class="line"><span><b>${esc(row.customerName||'Client name unavailable')}</b><small>${esc(row.plate||'')} ${esc(row.receipt)}</small><small>${esc(row.staff)} · ${esc(row.method)} · ${row.kind==='service'?'Auto Spa':'F&B'}</small></span><b>${php(row.amount)}</b></div>`).join('')||'<p class="note">No posted sales for this date.</p>');
     status.textContent='Synced across devices · Updated '+new Date().toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'numeric',minute:'2-digit'});
   } catch(error){if(root.isConnected)status.textContent='Not refreshed: '+error.message+' · Existing figures may be stale.';}
   finally{managerDashboardLoading=false;if(root.isConnected&&managerDashboardDay!==day)void refreshManagerDashboard();}
