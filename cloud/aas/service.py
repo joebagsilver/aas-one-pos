@@ -343,6 +343,80 @@ def weekly_incentives(conn, saturday):
     return {"start": start, "saturday": saturday, "details": details}
 
 
+REPORT_MAX_DAYS = 31
+
+
+def report_day(value, label):
+    try:
+        if isinstance(value, str) and DAY_RE.fullmatch(value):
+            return datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        pass
+    raise AppError("Choose a valid " + label + " date.")
+
+
+def sales_report(conn, start, end):
+    """Daily / weekly sales report for printing. Amounts in centavos.
+
+    Gross = every posted Auto Spa and F&B sale in the range (including ones voided later).
+    Voided = posted sales that were voided. Net = Gross - Voided.
+    Sales held for review (price or data checks failed) are listed apart and are not in the totals."""
+    first, last = report_day(start, "start"), report_day(end, "end")
+    if last < first:
+        raise AppError("The end date is before the start date.")
+    if (last - first).days >= REPORT_MAX_DAYS:
+        raise AppError("Choose a range of up to " + str(REPORT_MAX_DAYS) + " days.")
+    rows = conn.execute(
+        "SELECT e.*, v.voided_at, v.reason void_reason FROM events e "
+        "LEFT JOIN voids v ON v.id='void-'||e.kind||'-'||e.client_uuid "
+        "WHERE e.kind IN ('service','food') AND e.business_day BETWEEN ? AND ? "
+        "AND (e.status='POSTED' OR e.status LIKE 'REVIEW:%') ORDER BY e.device_time, e.rowid",
+        (start, end)).fetchall()
+    days = {}
+    d = first
+    while d <= last:
+        key = d.strftime("%Y-%m-%d")
+        days[key] = {"day": key, "weekday": d.strftime("%A"), "grossCents": 0, "voidCents": 0,
+                     "netCents": 0, "count": 0, "voidCount": 0}
+        d += timedelta(days=1)
+    total = {"grossCents": 0, "voidCents": 0, "netCents": 0, "count": 0, "voidCount": 0,
+             "reviewCents": 0, "reviewCount": 0, "serviceCents": 0, "foodCents": 0}
+    payments, cashiers, transactions = {}, {}, []
+    for r in rows:
+        cents = r["amount_cents"] or 0
+        method = r["payment"] or "Other"
+        who = r["staff"] or "Unknown"
+        state = "REVIEW" if r["status"] != "POSTED" else ("VOID" if r["voided_at"] else "PAID")
+        transactions.append({"day": r["business_day"], "time": r["device_time"], "kind": r["kind"],
+                             "receipt": r["receipt_no"], "cashier": who, "method": method,
+                             "amountCents": cents, "status": state,
+                             "note": (r["void_reason"] if state == "VOID" else r["status"][8:] if state == "REVIEW" else "")})
+        if state == "REVIEW":
+            total["reviewCents"] += cents
+            total["reviewCount"] += 1
+            continue
+        day = days[r["business_day"]]
+        c = cashiers.setdefault(who, {"cashier": who, "grossCents": 0, "voidCents": 0, "netCents": 0,
+                                      "count": 0, "voidCount": 0})
+        for bucket in (day, c, total):
+            bucket["grossCents"] += cents
+            if state == "VOID":
+                bucket["voidCents"] += cents
+                bucket["voidCount"] += 1
+            else:
+                bucket["netCents"] += cents
+                bucket["count"] += 1
+        if state == "PAID":
+            payments[method] = payments.get(method, 0) + cents
+            total["serviceCents" if r["kind"] == "service" else "foodCents"] += cents
+    order = ["Cash", "GCash", "Maya", "Card"]
+    return {"start": start, "end": end, "totals": total, "days": list(days.values()),
+            "payments": [{"method": m, "cents": payments.get(m, 0)} for m in order]
+            + [{"method": m, "cents": v} for m, v in sorted(payments.items()) if m not in order],
+            "cashiers": sorted(cashiers.values(), key=lambda x: -x["grossCents"]),
+            "transactions": transactions}
+
+
 def proof_url(base_url, conn, proof_id):
     key = db.get_setting(conn, "approval_key") or ""
     sig = base64.urlsafe_b64encode(hmac.new(key.encode(), ("proof:" + proof_id).encode(),
@@ -488,11 +562,13 @@ def handle(conn, body, *, data_dir, base_url):
             auth.verify_device(conn, body)
         db.audit(conn, action, "ok", role=account["role"], name=account["name"], device=body.get("deviceId"))
         return {"account": account}
-    if action in ("financeView", "financeIncentives"):
+    if action in ("financeView", "financeIncentives", "salesReport"):
         if body.get("ownerPin"):
             auth.verify_pin(conn, body["ownerPin"])
         else:
             auth.staff_access(conn, body, ("cfo",), latest)
+        if action == "salesReport":
+            return {"report": sales_report(conn, body.get("start"), body.get("end"))}
         return (finance_view(conn, body.get("day"), base_url) if action == "financeView"
                 else weekly_incentives(conn, body.get("saturday")))
     if action == "shampooYield":
