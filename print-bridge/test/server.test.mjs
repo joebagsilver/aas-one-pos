@@ -70,6 +70,8 @@ test('HTTP: origin allow-list, health, and test-print not triggerable cross-site
     assert.equal(h.headers.get('access-control-allow-origin'), 'https://joebagsilver.github.io');
     assert.equal((await h.json()).ok, true);
     assert.equal((await fetch(base + '/health', { headers: { Origin: 'https://evil.example' } })).status, 403);
+    const rw = await fetch(base + '/print-receipt', { method: 'OPTIONS', headers: { Origin: 'https://aas-one-pos-v2-production.up.railway.app' } });
+    assert.equal(rw.headers.get('access-control-allow-origin'), 'https://aas-one-pos-v2-production.up.railway.app');
     assert.equal((await fetch(base + '/test-print', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 404);
     const p = await fetch(base + '/print-receipt', { method: 'POST', headers: { Origin: 'app://pos', 'Content-Type': 'application/json' }, body: JSON.stringify(r('K5')) });
     assert.equal((await p.json()).ok, true);

@@ -21,7 +21,12 @@ const HOME = process.env.AAS_BRIDGE_HOME || (tx.IS_WIN
   : path.join(os.homedir(), '.aas-print-bridge'));
 const CONFIG = path.join(HOME, 'config.json');
 const PRINTED = path.join(HOME, 'printed.json');
-const ALLOWED = [/^https:\/\/joebagsilver\.github\.io$/, /^app:\/\/pos$/, /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/];
+// Sites allowed to print. The cashiers' POS is the Railway app; GitHub Pages and the desktop app also work.
+// More can be added without code: "allowedOrigins": ["https://…"] in config.json.
+const BUILT_IN = [/^https:\/\/aas-one-pos-v2-production\.up\.railway\.app$/, /^https:\/\/joebagsilver\.github\.io$/,
+  /^app:\/\/pos$/, /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/];
+const allowed = origin => BUILT_IN.some(re => re.test(origin)) ||
+  (Array.isArray(config.allowedOrigins) && config.allowedOrigins.includes(origin));
 const DEDUPE_MS = 30 * 60 * 1000;   // a receipt key printed in the last 30 minutes is not printed again without "reprint"
 
 function readJson(f, d) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } }
@@ -116,7 +121,7 @@ export function health() {
 function reply(req, res, code, body) {
   const origin = req.headers.origin || '';
   const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
-  if (ALLOWED.some(re => re.test(origin))) {
+  if (allowed(origin)) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
     headers['Access-Control-Allow-Headers'] = 'Content-Type';
@@ -138,7 +143,7 @@ const fail = (req, res) => e => reply(req, res, 500, { ok: false, error: e.messa
 export function handler(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const origin = req.headers.origin;
-  if (origin && !ALLOWED.some(re => re.test(origin))) return reply(req, res, 403, { ok: false, error: 'Origin not allowed' });
+  if (origin && !allowed(origin)) return reply(req, res, 403, { ok: false, error: 'Origin not allowed' });
   if (req.method === 'OPTIONS') return reply(req, res, 204);
   const route = req.method + ' ' + url.pathname;
 
