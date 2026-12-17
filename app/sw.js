@@ -6,12 +6,12 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v29-sales-reports';
+const CACHE = 'aas-one-pos-shell-v30-formal-reports';
 const SHELL = [
   './',
   './index.html',
   './aas-shell.js?v=27',
-  './aas-reports.js?v=1',
+  './aas-reports.js?v=2',
   './aas-signin.css',
   './img/signin-bg.jpg',
   './img/logo.png',

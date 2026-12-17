@@ -381,16 +381,40 @@ def sales_report(conn, start, end):
         d += timedelta(days=1)
     total = {"grossCents": 0, "voidCents": 0, "netCents": 0, "count": 0, "voidCount": 0,
              "reviewCents": 0, "reviewCount": 0, "serviceCents": 0, "foodCents": 0}
-    payments, cashiers, transactions = {}, {}, []
+    payments, cashiers, transactions, services, washer_cars = {}, {}, [], {}, {}
     for r in rows:
         cents = r["amount_cents"] or 0
         method = r["payment"] or "Other"
         who = r["staff"] or "Unknown"
         state = "REVIEW" if r["status"] != "POSTED" else ("VOID" if r["voided_at"] else "PAID")
+        try:
+            sale = json.loads(r["payload_json"])
+        except ValueError:
+            sale = {}
+        items = [i for i in sale.get("items") or [] if isinstance(i, dict)]
+        washers = [p.get("name") for p in ((sale.get("work") or {}).get("staff") or []) if isinstance(p, dict) and p.get("name")]
         transactions.append({"day": r["business_day"], "time": r["device_time"], "kind": r["kind"],
-                             "receipt": r["receipt_no"], "cashier": who, "method": method,
+                             "receipt": r["receipt_no"], "ticket": str(sale.get("ticketNo") or ""),
+                             "cashier": who, "method": method, "reference": str(sale.get("reference") or ""),
+                             "customer": str(sale.get("customerName") or ""), "plate": str(sale.get("plate") or ""),
+                             "vehicle": str(sale.get("model") or ""), "washers": washers,
+                             "services": [{"name": str(i.get("name") or ""), "kind": str(i.get("kind") or ""),
+                                           "qty": i.get("qty") if isinstance(i.get("qty"), int) else 1,
+                                           "amountCents": js_round(i["amount"] * 100) if money(i.get("amount")) else 0}
+                                          for i in items],
                              "amountCents": cents, "status": state,
                              "note": (r["void_reason"] if state == "VOID" else r["status"][8:] if state == "REVIEW" else "")})
+        if state == "PAID":
+            for i in transactions[-1]["services"]:
+                key = (r["kind"], i["name"])
+                row = services.setdefault(key, {"name": i["name"], "group": "F&B" if r["kind"] == "food" else (
+                    "Main wash" if i["kind"].lower() in ("main wash", "wash") else "Add-on / other"),
+                    "count": 0, "cents": 0})
+                row["count"] += i["qty"]
+                row["cents"] += i["amountCents"]
+            for w in washers:
+                row = washer_cars.setdefault(w, {"washer": w, "cars": 0})
+                row["cars"] += 1
         if state == "REVIEW":
             total["reviewCents"] += cents
             total["reviewCount"] += 1
@@ -414,6 +438,9 @@ def sales_report(conn, start, end):
             "payments": [{"method": m, "cents": payments.get(m, 0)} for m in order]
             + [{"method": m, "cents": v} for m, v in sorted(payments.items()) if m not in order],
             "cashiers": sorted(cashiers.values(), key=lambda x: -x["grossCents"]),
+            "services": sorted(services.values(), key=lambda x: (["Main wash", "Add-on / other", "F&B"].index(x["group"]),
+                                                                 -x["count"], x["name"])),
+            "washers": sorted(washer_cars.values(), key=lambda x: (-x["cars"], x["washer"])),
             "transactions": transactions}
 
 

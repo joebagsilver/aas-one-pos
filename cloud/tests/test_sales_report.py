@@ -44,6 +44,15 @@ def test_sales_report_daily_and_weekly(env):
     assert [t["status"] for t in r["transactions"]].count("VOID") == 1
     assert next(t for t in r["transactions"] if t["status"] == "VOID")["note"] == "Wrong vehicle"
 
+    svc = {x["name"]: (x["group"], x["count"], x["cents"]) for x in r["services"]}
+    assert svc == {"Daily Clean": ("Main wash", 1, 25000), "Glass Care": ("Add-on / other", 1, 15000),
+                   "Coffee": ("F&B", 2, 17100)}
+    assert r["services"][0]["name"] == "Daily Clean"
+    assert r["washers"] == [{"washer": "JAY", "cars": 1}, {"washer": "JR", "cars": 1}]
+    paid = next(t for t in r["transactions"] if t["status"] == "PAID" and t["kind"] == "service")
+    assert (paid["customer"], paid["plate"], paid["vehicle"], paid["washers"]) == ("Juan", "ABC123", "Toyota Vios", ["JR", "JAY"])
+    assert [i["name"] for i in paid["services"]] == ["Daily Clean", "Glass Care"]
+
     weekly = env.call(action="salesReport", **fields(cfo), start="2026-12-07", end="2026-12-13")["report"]
     assert [d["weekday"] for d in weekly["days"]] == ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
                                                      "Saturday", "Sunday"]

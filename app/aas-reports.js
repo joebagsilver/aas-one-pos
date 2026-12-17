@@ -1,21 +1,25 @@
 /* AAS ONE POS — PRINT DAILY SALES / PRINT WEEKLY SALES (Owner and CFO).
  * Figures come from the central ledger (server action "salesReport"), so every device's sales are included.
- * 58mm: sent to the thermal printer through the local print bridge (POST /print-report); the bridge lays the
- * lines out for the connected printer's paper width. Without the bridge, or on A4, the browser print dialog is used.
+ * A4: a formal sales report (summary, services availed, payments, cashiers, washers, transaction register
+ *     with client, vehicle and washer, voids, sign-off) printed through the browser print dialog.
+ * 58mm: a compact slip sent to the thermal printer through the local print bridge (POST /print-report);
+ *     without the bridge the same slip opens in the print dialog.
  */
 (function () {
   'use strict';
   var BRIDGE = 'http://localhost:4000';
   var BUSINESS = 'AESTHETIC AUTO SPA';
-  var WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
   function e(x) { return String(x == null ? '' : x).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-  // Centavos → "P1,234.50" (integer maths; never floats for money).
-  function peso(cents) {
+  // Centavos → "P1,234.50" for the thermal printer (ASCII only) and "₱1,234.50" on A4. Integer maths only.
+  function money(cents, sign) {
     cents = Math.round(Number(cents) || 0);
-    var sign = cents < 0 ? '-' : '', abs = Math.abs(cents);
-    return sign + 'P' + String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + String(abs % 100).padStart(2, '0');
+    var neg = cents < 0 ? '-' : '', abs = Math.abs(cents);
+    return neg + sign + String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + String(abs % 100).padStart(2, '0');
   }
+  function peso(c) { return money(c, 'P'); }
+  function pesoA4(c) { return money(c, '₱'); }
+  function pct(part, whole) { return whole ? (Math.round(part * 1000 / whole) / 10).toFixed(1) + '%' : '0.0%'; }
   function signedIn() { return typeof access !== 'undefined' && access && (access.role === 'owner' || access.role === 'cfo'); }
   function today() { return typeof manilaDay === 'function' ? manilaDay() : new Date().toISOString().slice(0, 10); }
   function parseDay(s) { var p = s.split('-').map(Number); return new Date(Date.UTC(p[0], p[1] - 1, p[2])); }
@@ -25,103 +29,207 @@
   function longDay(s) { return parseDay(s).toLocaleDateString('en-PH', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }); }
   function shortDay(s) { return parseDay(s).toLocaleDateString('en-PH', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' }); }
   function clock(iso) { try { return new Date(iso).toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit' }); } catch (x) { return ''; } }
-  function printedAt() { return new Date().toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }); }
-
-  /* ---------- report → printable lines (shared by thermal, 58mm browser and A4) ---------- */
-
-  function summary(L, t) {
-    L.push({ head: 'SALES SUMMARY' });
-    L.push({ row: ['Gross sales', peso(t.grossCents)], bold: true });
-    L.push({ row: ['Voided sales (' + t.voidCount + ')', t.voidCents ? '-' + peso(t.voidCents) : peso(0)] });
-    L.push({ rule: '=' });
-    L.push({ row: ['NET SALES', peso(t.netCents)], bold: true });
-    L.push({ rule: '=' });
-    L.push({ row: ['Transactions (paid)', String(t.count)] });
-    L.push({ row: ['Auto Spa', peso(t.serviceCents)] });
-    L.push({ row: ['Lounge F&B', peso(t.foodCents)] });
-    if (t.reviewCount) L.push({ row: ['Held for review (' + t.reviewCount + ')', peso(t.reviewCents)] }, { text: 'Held sales failed a price/data check and are not in the totals until corrected.' });
+  function printedAt() { return new Date().toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+  function who() { return (access && access.name) || ''; }
+  function roleName() { return access && access.role === 'owner' ? 'Owner' : 'CFO'; }
+  function vehicle(t) { return [t.vehicle, t.plate].filter(Boolean).join(' · '); }
+  function serviceList(t) { return (t.services || []).map(function (s) { return (s.qty > 1 ? s.qty + ' × ' : '') + s.name; }).join(', '); }
+  function orderNo(t) { return t.ticket || t.receipt; }
+  function title(r) { return r.start === r.end ? 'DAILY SALES REPORT' : 'WEEKLY SALES REPORT'; }
+  function period(r) { return r.start === r.end ? longDay(r.start) : shortDay(r.start) + ' to ' + shortDay(r.end); }
+  function methodCounts(r) {
+    var n = {};
+    r.transactions.forEach(function (t) { if (t.status === 'PAID') n[t.method] = (n[t.method] || 0) + 1; });
+    return n;
   }
-  function payments(L, r) {
+  function carsWashed(r) { return r.transactions.filter(function (t) { return t.status === 'PAID' && t.kind === 'service'; }).length; }
+
+  /* ---------- 58mm slip: simple lines the bridge lays out for the paper width ---------- */
+
+  function slip(r, weekly, withDetails) {
+    var t = r.totals, L = [];
+    if (weekly) {
+      L.push({ head: 'DAILY BREAKDOWN (NET)' });
+      r.days.forEach(function (d) {
+        L.push({ row: [d.weekday.slice(0, 3) + ' ' + shortDay(d.day).replace(/, \d{4}$/, '') + ' (' + d.count + ')', peso(d.netCents)] });
+        if (d.voidCount) L.push({ row: ['  voided ' + d.voidCount, '-' + peso(d.voidCents)] });
+      });
+      L.push({ rule: '-' });
+    }
+    L.push({ head: 'SALES SUMMARY' },
+      { row: ['Gross sales', peso(t.grossCents)], bold: true },
+      { row: ['Less voided (' + t.voidCount + ')', t.voidCents ? '-' + peso(t.voidCents) : peso(0)] },
+      { rule: '=' }, { row: ['NET SALES', peso(t.netCents)], bold: true }, { rule: '=' },
+      { row: ['Transactions (paid)', String(t.count)] }, { row: ['Cars washed', String(carsWashed(r))] },
+      { row: ['Auto Spa', peso(t.serviceCents)] }, { row: ['Lounge F&B', peso(t.foodCents)] });
+    if (t.reviewCount) L.push({ row: ['Held for review (' + t.reviewCount + ')', peso(t.reviewCents)] }, { text: 'Held sales are not in the totals until corrected.' });
+    L.push({ rule: '-' }, { head: 'SERVICES AVAILED' });
+    if (!r.services.length) L.push({ text: 'None.' });
+    r.services.forEach(function (s) { L.push({ row: [s.count + ' x ' + s.name, peso(s.cents)] }); });
     L.push({ rule: '-' }, { head: 'PAYMENT METHODS (NET)' });
     r.payments.forEach(function (p) { L.push({ row: [p.method, peso(p.cents)] }); });
-  }
-  function cashiers(L, r) {
     L.push({ rule: '-' }, { head: 'SALES PER CASHIER' });
-    if (!r.cashiers.length) L.push({ text: 'No sales.' });
+    if (!r.cashiers.length) L.push({ text: 'None.' });
     r.cashiers.forEach(function (c) {
       L.push({ row: [c.cashier + ' (' + c.count + ')', peso(c.netCents)], bold: true });
       if (c.voidCount) L.push({ row: ['  voided ' + c.voidCount, '-' + peso(c.voidCents)] });
     });
-  }
-  function exceptions(L, r) {
-    var odd = r.transactions.filter(function (t) { return t.status !== 'PAID'; });
-    if (!odd.length) return;
-    L.push({ rule: '-' }, { head: 'VOIDED / HELD SALES' });
-    odd.forEach(function (t) {
-      L.push({ row: [t.status + ' ' + t.receipt, peso(t.amountCents)] });
-      L.push({ text: '  ' + (t.day !== r.start || r.start !== r.end ? shortDay(t.day) + ' ' : '') + clock(t.time) + ' - ' + t.cashier + (t.note ? ' - ' + t.note : '') });
-    });
-  }
-  function details(L, r) {
-    L.push({ rule: '-' }, { head: 'TRANSACTION DETAILS' });
-    var paid = r.transactions.filter(function (t) { return t.status === 'PAID'; });
-    if (!paid.length) L.push({ text: 'No paid transactions.' });
-    paid.forEach(function (t) {
-      L.push({ row: [clock(t.time) + ' ' + t.receipt, peso(t.amountCents)] });
-      L.push({ text: '  ' + t.method + ' - ' + t.cashier + ' - ' + (t.kind === 'food' ? 'F&B' : 'Auto Spa') });
-    });
-  }
-  function footer(L) { L.push({ rule: '-' }, { text: 'Printed ' + printedAt() + ' by ' + (access && access.name || ''), center: true }, { text: 'End of report', center: true }); }
-
-  function dailyDoc(r, withDetails) {
-    var L = [];
-    summary(L, r.totals); payments(L, r); cashiers(L, r); exceptions(L, r);
-    if (withDetails) details(L, r);
-    footer(L);
-    return { title: 'DAILY SALES REPORT', subtitle: longDay(r.start), lines: L };
-  }
-  function weeklyDoc(r, withDetails) {
-    var L = [{ head: 'DAILY BREAKDOWN (NET)' }];
-    r.days.forEach(function (d) {
-      L.push({ row: [d.weekday.slice(0, 3) + ' ' + shortDay(d.day).replace(/, \d{4}$/, '') + ' (' + d.count + ')', peso(d.netCents)] });
-      if (d.voidCount) L.push({ row: ['  voided ' + d.voidCount, '-' + peso(d.voidCents)] });
-    });
-    L.push({ rule: '-' });
-    summary(L, r.totals); payments(L, r); cashiers(L, r); exceptions(L, r);
-    if (withDetails) details(L, r);
-    footer(L);
-    return { title: 'WEEKLY SALES REPORT', subtitle: shortDay(r.start) + ' to ' + shortDay(r.end), lines: L };
+    if (r.washers.length) {
+      L.push({ rule: '-' }, { head: 'CARS PER WASHER' });
+      r.washers.forEach(function (w) { L.push({ row: [w.washer, String(w.cars)] }); });
+    }
+    var odd = r.transactions.filter(function (x) { return x.status !== 'PAID'; });
+    if (odd.length) {
+      L.push({ rule: '-' }, { head: 'VOIDED / HELD SALES' });
+      odd.forEach(function (x) {
+        L.push({ row: [x.status + ' ' + orderNo(x), peso(x.amountCents)] });
+        L.push({ text: [weekly ? shortDay(x.day) : '', clock(x.time), x.customer, x.cashier, x.note].filter(Boolean).join(' - ') });
+      });
+    }
+    if (withDetails) {
+      L.push({ rule: '-' }, { head: 'TRANSACTIONS' });
+      var paid = r.transactions.filter(function (x) { return x.status === 'PAID'; });
+      if (!paid.length) L.push({ text: 'None.' });
+      paid.forEach(function (x) {
+        L.push({ row: [(weekly ? shortDay(x.day).replace(/, \d{4}$/, '') + ' ' : '') + clock(x.time) + ' ' + orderNo(x), peso(x.amountCents)], bold: true });
+        if (x.customer || x.plate) L.push({ text: [x.customer, vehicle(x)].filter(Boolean).join(' - ') });
+        L.push({ text: serviceList(x) });
+        L.push({ text: [x.method, 'Cashier ' + x.cashier, x.washers.length ? 'Washer ' + x.washers.join(' + ') : ''].filter(Boolean).join(' - ') });
+      });
+    }
+    L.push({ rule: '-' }, { text: 'Printed ' + printedAt() + ' by ' + who(), center: true }, { text: 'End of report', center: true });
+    return { title: title(r), subtitle: period(r), lines: L };
   }
 
-  /* ---------- output ---------- */
-
-  function html(doc, paper) {
-    var a4 = paper === 'a4';
-    var css = a4
-      ? '@page{size:A4;margin:14mm}body{font:11pt/1.45 Arial,Helvetica,sans-serif;color:#000;max-width:150mm;margin:0 auto}h1{font-size:15pt}'
-      : '@page{size:58mm auto;margin:0}body{font:9pt/1.3 "Courier New",monospace;color:#000;width:48mm;margin:0 auto;padding:2mm 0}h1{font-size:11pt}';
+  function slipHtml(doc) {
     var body = doc.lines.map(function (l) {
       if (l.rule) return '<hr class="' + (l.rule === '=' ? 'd' : '') + '">';
       if (l.head) return '<h2>' + e(l.head) + '</h2>';
       if (l.row) return '<div class="r' + (l.bold ? ' b' : '') + '"><span>' + e(l.row[0]) + '</span><span>' + e(l.row[1]) + '</span></div>';
       return '<p' + (l.center ? ' class="c"' : '') + '>' + e(l.text) + '</p>';
     }).join('');
-    return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + e(doc.title) + '</title><style>' + css +
-      'h1,h2,p{margin:0}.top{text-align:center;margin-bottom:4px}h1{margin-top:2px}h2{font-size:1em;margin-top:6px}' +
+    return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + e(doc.title) + '</title><style>' +
+      '@page{size:58mm auto;margin:0}body{font:9pt/1.3 "Courier New",monospace;color:#000;width:48mm;margin:0 auto;padding:2mm 0}' +
+      'h1,h2,p{margin:0}h1{font-size:11pt;margin-top:2px}h2{font-size:1em;margin-top:6px}.top{text-align:center;margin-bottom:4px}' +
       '.r{display:flex;justify-content:space-between;gap:8px}.r span:last-child{white-space:nowrap;text-align:right}.b{font-weight:700}' +
       'hr{border:0;border-top:1px dashed #000;margin:4px 0}hr.d{border-top:2px solid #000}.c{text-align:center}</style></head><body>' +
       '<div class="top"><b>' + BUSINESS + '</b><h1>' + e(doc.title) + '</h1><p>' + e(doc.subtitle) + '</p></div><hr class="d">' + body + '</body></html>';
   }
-  function browserPrint(doc, paper) {
+
+  /* ---------- A4 formal report ---------- */
+
+  function table(head, rows, foot, cls) {
+    return '<table class="' + (cls || '') + '"><thead><tr>' + head.map(function (h) { return '<th' + (h.n ? ' class="n"' : '') + '>' + e(h.t) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      (rows.length ? rows.join('') : '<tr><td colspan="' + head.length + '" class="none">None</td></tr>') + '</tbody>' + (foot ? '<tfoot>' + foot + '</tfoot>' : '') + '</table>';
+  }
+  function tr(cells) { return '<tr>' + cells.map(function (c) { return typeof c === 'object' ? '<td class="' + (c.c || '') + '">' + c.h + '</td>' : '<td>' + e(c) + '</td>'; }).join('') + '</tr>'; }
+  function num(v) { return { c: 'n', h: e(v) }; }
+
+  function a4Html(r, weekly, withDetails) {
+    var t = r.totals, counts = methodCounts(r), cars = carsWashed(r);
+    var logo = new URL('img/logo.png', location.href).href;
+    var paid = r.transactions.filter(function (x) { return x.status === 'PAID'; });
+    var odd = r.transactions.filter(function (x) { return x.status !== 'PAID'; });
+    var s = '';
+
+    s += '<header><img src="' + e(logo) + '" alt=""><div><div class="biz">' + BUSINESS + '</div><div class="tag">Premium Wash and Auto Detailing</div></div>' +
+      '<div class="doc"><div class="title">' + title(r) + '</div><div>' + e(period(r)) + '</div></div></header>';
+
+    s += '<div class="cards">' + [['Gross sales', pesoA4(t.grossCents)], ['Less voided', (t.voidCents ? '-' : '') + pesoA4(t.voidCents)], ['Net sales', pesoA4(t.netCents)],
+      ['Paid transactions', t.count], ['Cars washed', cars]].map(function (c, i) {
+      return '<div class="card' + (i === 2 ? ' main' : '') + '"><span>' + e(c[0]) + '</span><b>' + e(c[1]) + '</b></div>';
+    }).join('') + '</div>';
+
+    s += '<h2>1. Sales summary</h2>' + table([{ t: 'Particulars' }, { t: 'Amount', n: true }], [
+      tr(['Auto Spa services', num(pesoA4(t.serviceCents))]),
+      tr(['Lounge F&B', num(pesoA4(t.foodCents))]),
+      tr(['Voided sales (' + t.voidCount + ')', num(pesoA4(t.voidCents))]),
+      tr([{ h: '<b>Gross sales</b>' }, { c: 'n', h: '<b>' + pesoA4(t.grossCents) + '</b>' }]),
+      tr(['Less: voided sales', num('(' + pesoA4(t.voidCents) + ')')])
+    ], tr([{ h: 'NET SALES' }, num(pesoA4(t.netCents))]), 'half') +
+      (t.reviewCount ? '<p class="note">' + t.reviewCount + ' sale(s) totalling ' + pesoA4(t.reviewCents) + ' are held for review (failed a price or data check) and are not included above until corrected.</p>' : '');
+
+    if (weekly) {
+      s += '<h2>2. Daily breakdown</h2>' + table([{ t: 'Day' }, { t: 'Date' }, { t: 'Transactions', n: true }, { t: 'Gross', n: true }, { t: 'Voided', n: true }, { t: 'Net sales', n: true }],
+        r.days.map(function (d) { return tr([d.weekday, shortDay(d.day), num(d.count), num(pesoA4(d.grossCents)), num(pesoA4(d.voidCents)), num(pesoA4(d.netCents))]); }),
+        tr(['TOTAL', '', num(t.count), num(pesoA4(t.grossCents)), num(pesoA4(t.voidCents)), num(pesoA4(t.netCents))]));
+    }
+    var n = weekly ? 3 : 2;
+
+    var groups = {};
+    r.services.forEach(function (x) { (groups[x.group] = groups[x.group] || []).push(x); });
+    var svcRows = [];
+    Object.keys(groups).forEach(function (g) {
+      var qty = 0, amt = 0;
+      svcRows.push('<tr class="grp"><td colspan="4">' + e(g) + '</td></tr>');
+      groups[g].forEach(function (x) { qty += x.count; amt += x.cents; svcRows.push(tr([x.name, num(x.count), num(pesoA4(x.cents)), num(pct(x.cents, t.netCents))])); });
+      svcRows.push('<tr class="sub">' + '<td>Subtotal · ' + e(g) + '</td><td class="n">' + qty + '</td><td class="n">' + pesoA4(amt) + '</td><td class="n">' + pct(amt, t.netCents) + '</td></tr>');
+    });
+    s += '<h2>' + (n++) + '. Services availed</h2>' + table([{ t: 'Service' }, { t: 'Qty', n: true }, { t: 'Amount', n: true }, { t: '% of net', n: true }], svcRows);
+
+    s += '<div class="two"><div><h2>' + (n++) + '. Payment methods</h2>' + table([{ t: 'Method' }, { t: 'Txns', n: true }, { t: 'Amount', n: true }, { t: '%', n: true }],
+      r.payments.map(function (p) { return tr([p.method, num(counts[p.method] || 0), num(pesoA4(p.cents)), num(pct(p.cents, t.netCents))]); }),
+      tr(['TOTAL', num(t.count), num(pesoA4(t.netCents)), num(t.netCents ? '100.0%' : '0.0%')])) + '</div>';
+    s += '<div><h2>' + (n++) + '. Cars per washer</h2>' + table([{ t: 'Washer / detailer' }, { t: 'Cars', n: true }],
+      r.washers.map(function (w) { return tr([w.washer, num(w.cars)]); })) +
+      '<p class="note">A car washed by two washers counts for each of them.</p></div></div>';
+
+    s += '<h2>' + (n++) + '. Sales per cashier</h2>' + table([{ t: 'Cashier' }, { t: 'Txns', n: true }, { t: 'Gross', n: true }, { t: 'Voided', n: true }, { t: 'Net sales', n: true }],
+      r.cashiers.map(function (c) { return tr([c.cashier, num(c.count), num(pesoA4(c.grossCents)), num(c.voidCount ? '(' + pesoA4(c.voidCents) + ')' : pesoA4(0)), num(pesoA4(c.netCents))]); }),
+      tr(['TOTAL', num(t.count), num(pesoA4(t.grossCents)), num('(' + pesoA4(t.voidCents) + ')'), num(pesoA4(t.netCents))]));
+
+    if (withDetails) {
+      s += '<h2 class="brk">' + (n++) + '. Transaction register</h2>' + table(
+        [{ t: '#' }, { t: weekly ? 'Date / time' : 'Time' }, { t: 'Order no.' }, { t: 'Client' }, { t: 'Vehicle · plate' }, { t: 'Services' }, { t: 'Washer(s)' }, { t: 'Payment' }, { t: 'Cashier' }, { t: 'Amount', n: true }],
+        paid.map(function (x, i) {
+          return tr([num(i + 1), (weekly ? shortDay(x.day).replace(/, \d{4}$/, '') + ' ' : '') + clock(x.time), { c: 'id', h: e(orderNo(x)) }, x.customer || (x.kind === 'food' ? 'Walk-in (F&B)' : '—'),
+            vehicle(x) || '—', serviceList(x), x.washers.join(', ') || '—', x.method + (x.reference ? ' · ' + x.reference : ''), x.cashier, num(pesoA4(x.amountCents))]);
+        }), '<tr><td colspan="9">TOTAL · ' + paid.length + ' paid transaction(s)</td><td class="n">' + pesoA4(t.netCents) + '</td></tr>', 'reg');
+    }
+
+    s += '<h2>' + (n++) + '. Voided and held sales</h2>' + table([{ t: 'Status' }, { t: 'Date / time' }, { t: 'Order no.' }, { t: 'Client' }, { t: 'Cashier' }, { t: 'Reason' }, { t: 'Amount', n: true }],
+      odd.map(function (x) { return tr([x.status === 'VOID' ? 'Voided' : 'Held for review', shortDay(x.day) + ' ' + clock(x.time), { c: 'id', h: e(orderNo(x)) }, x.customer || '—', x.cashier, x.note || '—', num(pesoA4(x.amountCents))]); }), '', 'reg');
+
+    s += '<div class="sign">' + [['Prepared by', who() + ' (' + roleName() + ')'], ['Checked by', ''], ['Approved by', 'Owner']].map(function (p) {
+      return '<div><div class="line"></div><b>' + e(p[0]) + '</b><span>' + e(p[1]) + '</span></div>';
+    }).join('') + '</div>';
+    s += '<p class="foot">Generated ' + e(printedAt()) + ' from the AAS ONE POS central sales ledger (all devices). Amounts in Philippine pesos. Internal report — not an official receipt.</p>';
+
+    var css =
+      '@page{size:A4 portrait;margin:0}' +
+      '*{box-sizing:border-box}body{margin:0;font:9pt/1.35 Arial,Helvetica,sans-serif;color:#111;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
+      '.page{width:100%;border-collapse:collapse}.page>thead td,.page>tfoot td{height:12mm;padding:0}.page>tbody>tr>td{padding:0 14mm}' +
+      'header{display:flex;align-items:center;gap:12px;border-bottom:3px solid #111;padding-bottom:8px;margin-bottom:10px}header img{width:54px;height:54px;object-fit:contain}' +
+      '.biz{font-size:15pt;font-weight:800;letter-spacing:.06em}.tag{color:#555;font-size:8.5pt}.doc{margin-left:auto;text-align:right}.title{font-size:13pt;font-weight:800;letter-spacing:.04em}' +
+      '.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:6px}.card{border:1px solid #bbb;border-radius:4px;padding:6px 8px}' +
+      '.card span{display:block;font-size:7.5pt;color:#555;text-transform:uppercase;letter-spacing:.04em}.card b{font-size:12pt}.card.main{background:#111;color:#fff;border-color:#111}.card.main span{color:#ddd}' +
+      'h2{font-size:10pt;margin:12px 0 4px;text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid #111;padding-bottom:2px;break-after:avoid}' +
+      'table{width:100%;border-collapse:collapse;break-inside:auto}table.half{width:60%}th{background:#eee;text-align:left;font-size:8pt;padding:4px 5px;border:1px solid #ccc}' +
+      'td{padding:3px 5px;border:1px solid #ddd;vertical-align:top}tr{break-inside:avoid}.n{text-align:right;white-space:nowrap}' +
+      'tfoot td{font-weight:800;background:#f4f4f4;border-top:2px solid #111}.grp td{font-weight:700;background:#fafafa}.sub td{font-weight:700}.none{color:#777;text-align:center}' +
+      'table.reg{font-size:7.8pt}table.reg td{padding:2px 4px}.id{word-break:break-all;max-width:28mm;font-size:7pt}' +
+      '.two{display:grid;grid-template-columns:3fr 2fr;gap:14px}.note{color:#555;font-size:8pt;margin:3px 0}' +
+      '.sign{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:34px;break-inside:avoid}.sign .line{border-bottom:1px solid #111;height:28px;margin-bottom:3px}.sign span{display:block;color:#555}' +
+      '.foot{margin-top:14px;color:#666;font-size:7.5pt;text-align:center}';
+    // The empty thead/tfoot rows repeat on every page and act as top/bottom margins, so the browser's own
+    // header and footer (URL, date) can be switched off by the zero @page margin.
+    return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + e(title(r) + ' · ' + period(r)) + '</title><style>' + css + '</style></head><body>' +
+      '<table class="page"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>' + s + '</td></tr></tbody></table></body></html>';
+  }
+
+  /* ---------- output ---------- */
+
+  function browserPrint(markup) {
     var frame = document.createElement('iframe');
     frame.setAttribute('aria-hidden', 'true');
     frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
     document.body.appendChild(frame);
     var w = frame.contentWindow;
-    w.document.open(); w.document.write(html(doc, paper)); w.document.close();
-    setTimeout(function () {
-      try { w.focus(); w.print(); } finally { setTimeout(function () { frame.remove(); }, 60000); }
-    }, 250);
+    w.document.open(); w.document.write(markup); w.document.close();
+    var go = function () { try { w.focus(); w.print(); } finally { setTimeout(function () { frame.remove(); }, 60000); } };
+    var img = w.document.images[0];
+    if (img && !img.complete) { img.onload = img.onerror = function () { setTimeout(go, 50); }; setTimeout(go, 2500); }
+    else setTimeout(go, 250);
   }
   function bridgeReady() {
     var ctl = window.AbortController ? new AbortController() : null;
@@ -131,16 +239,19 @@
       .then(function (j) { clearTimeout(t); return j && j.ok && j.connected ? j : null; })
       .catch(function () { clearTimeout(t); return null; });
   }
-  // Resolves to a status line. Thermal first; the browser dialog when the bridge is off or too old for reports.
-  function output(doc, paper) {
-    if (paper === 'a4') { browserPrint(doc, 'a4'); return Promise.resolve('A4 print dialog opened.'); }
+  function output(r, weekly, paper, withDetails) {
+    if (paper === 'a4') {
+      browserPrint(a4Html(r, weekly, withDetails));
+      return Promise.resolve('A4 report opened in the print dialog.');
+    }
+    var doc = slip(r, weekly, withDetails);
     return bridgeReady().then(function (h) {
-      if (!h) { browserPrint(doc, '58'); return 'Receipt printer bridge not reachable - print dialog opened instead.'; }
+      if (!h) { browserPrint(slipHtml(doc)); return 'Receipt printer bridge not reachable - print dialog opened instead.'; }
       return fetch(BRIDGE + '/print-report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc) })
-        .then(function (r) { return r.json().catch(function () { return { ok: r.ok, status: r.status }; }).then(function (j) { j.status = r.status; return j; }); })
+        .then(function (res) { return res.json().catch(function () { return { ok: res.ok }; }).then(function (j) { j.status = res.status; return j; }); })
         .then(function (j) {
           if (j.ok) return '✓ Sent to receipt printer (' + (h.paperMm || 58) + 'mm).';
-          if (j.status === 404) { browserPrint(doc, '58'); return 'Print bridge needs update 2.1 for reports - print dialog opened instead.'; }
+          if (j.status === 404) { browserPrint(slipHtml(doc)); return 'Print bridge needs update 2.1 for reports - print dialog opened instead.'; }
           throw Error(j.error || 'Printer error');
         });
     });
@@ -160,8 +271,8 @@
           '<div class="field"><label for="aasRepTo">To</label><input id="aasRepTo" type="date" required value="' + addDays(mondayOf(day), 6) + '"></div>' +
           '<p class="note">Choosing a From date fills Monday–Sunday of that week. Edit To for a custom range (up to 31 days).</p>'
         : '<div class="field"><label for="aasRepFrom">Sales date</label><input id="aasRepFrom" type="date" required value="' + e(day) + '"></div>') +
-      '<div class="field"><label for="aasRepPaper">Paper</label><select id="aasRepPaper"><option value="58">58mm receipt printer</option><option value="a4">A4 / regular printer</option></select></div>' +
-      '<label class="note" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="aasRepDetails"' + (weekly ? '' : ' checked') + '> Include transaction details</label>' +
+      '<div class="field"><label for="aasRepPaper">Paper</label><select id="aasRepPaper"><option value="a4">A4 formal report (regular printer)</option><option value="58">58mm receipt printer</option></select></div>' +
+      '<label class="note" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="aasRepDetails" checked> Include every transaction (client, vehicle, washer)</label>' +
       '<p class="note" role="status" aria-live="polite"></p>' +
       '<div class="buttons"><button class="btn gold">Print</button><button type="button" class="btn" data-action="close">Close</button></div></form></div>';
     var form = root.querySelector('form'), status = form.querySelector('[role=status]');
@@ -176,10 +287,9 @@
       menuRequest(Object.assign({ action: 'salesReport', start: start, end: end }, accessFields()), accessEndpoint)
         .then(function (res) {
           var r = res.report;
-          if (!r || !Array.isArray(r.days)) throw Error('Sales report is unavailable. Refresh / Update POS.');
-          var withDetails = form.querySelector('#aasRepDetails').checked;
+          if (!r || !Array.isArray(r.days) || !Array.isArray(r.services)) throw Error('Sales report is unavailable. Refresh / Update POS.');
           status.textContent = 'Printing…';
-          return output(weekly ? weeklyDoc(r, withDetails) : dailyDoc(r, withDetails), form.querySelector('#aasRepPaper').value);
+          return output(r, weekly, form.querySelector('#aasRepPaper').value, form.querySelector('#aasRepDetails').checked);
         })
         .then(function (msg) { status.textContent = msg; })
         .catch(function (err) { status.textContent = 'Not printed: ' + err.message; })
@@ -197,7 +307,7 @@
     panel.innerHTML = '<div class="ptitle">Sales reports</div><div class="buttons">' +
       '<button type="button" class="btn gold" data-aas-report="daily">🖨 PRINT DAILY SALES</button>' +
       '<button type="button" class="btn gold" data-aas-report="weekly">🖨 PRINT WEEKLY SALES</button></div>' +
-      '<p class="note">From the central ledger: all devices and cashiers. 58mm receipt printer or A4.</p>';
+      '<p class="note">From the central ledger: all devices and cashiers. A4 formal report or 58mm receipt printer.</p>';
     var breakdown = dash.querySelector('#managerSalesBreakdown');
     if (breakdown) breakdown.after(panel); else dash.appendChild(panel);
   }
@@ -207,5 +317,5 @@
   });
   new MutationObserver(addButtons).observe(document.documentElement, { childList: true, subtree: true });
   addButtons();
-  window.aasSalesReport = { open: open, dailyDoc: dailyDoc, weeklyDoc: weeklyDoc, html: html };
+  window.aasSalesReport = { open: open, slip: slip, slipHtml: slipHtml, a4Html: a4Html };
 })();
