@@ -503,6 +503,39 @@ def sync_live_orders(conn, body, actor):
     return {"results":results}
 
 
+def client_history(conn, body):
+    query = body.get("query", "").strip() if isinstance(body.get("query",""),str) else ""
+    if len(query)>120:
+        raise AppError("Search is too long.")
+    day = body.get("day")
+    if day and (not isinstance(day,str) or not DAY_RE.fullmatch(day)):
+        raise AppError("Choose a valid date.")
+    offset=body.get("offset",0)
+    if not isinstance(offset,int) or isinstance(offset,bool) or not 0<=offset<=100000:
+        raise AppError("Invalid page.")
+    where=["e.kind IN ('service','food')"]
+    params=[]
+    if day:
+        where.append("e.business_day=?");params.append(day)
+    if query:
+        where.append("instr(lower(coalesce(json_extract(e.payload_json,'$.customerName'),'')||' '||coalesce(json_extract(e.payload_json,'$.plate'),'')||' '||coalesce(json_extract(e.payload_json,'$.model'),'')||' '||coalesce(e.receipt_no,'')||' '||coalesce(e.ticket_no,'')),lower(?))>0")
+        params.append(query)
+    rows=conn.execute("SELECT e.*,v.voided_at,v.reason void_reason FROM events e LEFT JOIN voids v ON v.sale_uuid=e.client_uuid WHERE "
+                      +" AND ".join(where)+" ORDER BY e.device_time DESC,e.client_uuid DESC LIMIT 101 OFFSET ?",
+                      (*params,offset)).fetchall()
+    result=[]
+    for r in rows[:100]:
+        p=json.loads(r["payload_json"])
+        items=[{"name":str(i.get("name") or "")[:150],"amount":i.get("amount"),"qty":i.get("qty",1)}
+               for i in (p.get("items") or []) if isinstance(i,dict)][:100]
+        result.append({"id":r["client_uuid"],"kind":r["kind"],"receipt":r["receipt_no"],"ticketNo":r["ticket_no"],
+                       "customerId":str(p.get("customerId") or "")[:100],"customerName":str(p.get("customerName") or "")[:120],
+                       "vehicleId":str(p.get("vehicleId") or "")[:100],"model":str(p.get("model") or "")[:120],
+                       "plate":str(p.get("plate") or "")[:40],"date":r["device_time"],"status":"VOIDED" if r["voided_at"] else r["status"],
+                       "voidReason":r["void_reason"] or "","method":r["payment"],"amount":amount_value(r),"staff":r["staff"],"items":items})
+    return {"records":result,"nextOffset":offset+100 if len(rows)>100 else None}
+
+
 def live_orders_view(conn):
     rows = conn.execute("SELECT * FROM live_service_orders WHERE status='OPEN' ORDER BY created_at").fetchall()
     orders = []
@@ -529,13 +562,13 @@ def handle(conn, body, *, data_dir, base_url):
     action = body.get("action")
     latest = lambda: latest_menu(conn)  # noqa: E731
 
-    if action in ("syncLiveOrders", "liveOrdersView"):
+    if action in ("syncLiveOrders", "liveOrdersView", "clientHistory"):
         from . import password_auth
         if db.get_setting(conn,"password_only","0") != "1":
             raise Denied("Live order monitoring requires standalone password access.")
-        roles = ("owner","cfo") if action == "liveOrdersView" else ("owner","cfo","cashier")
+        roles = ("owner","cfo") if action in ("liveOrdersView","clientHistory") else ("owner","cfo","cashier")
         actor = password_auth.session(conn, body.get("accessKey"), roles)
-        return live_orders_view(conn) if action == "liveOrdersView" else sync_live_orders(conn, body, actor)
+        return client_history(conn,body) if action == "clientHistory" else (live_orders_view(conn) if action == "liveOrdersView" else sync_live_orders(conn, body, actor))
     if action == "passwordSignIn":
         from . import password_auth
         return password_auth.signin(conn, body, latest)
