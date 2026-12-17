@@ -358,9 +358,15 @@ def finance_view(conn, day, base_url):
         "WHERE e.kind IN ('service','food') AND e.status='POSTED' AND e.business_day=? "
         "AND NOT EXISTS (SELECT 1 FROM voids v WHERE v.id='void-'||e.kind||'-'||e.client_uuid) "
         "ORDER BY CASE e.kind WHEN 'service' THEN 0 ELSE 1 END, e.rowid", (day,)).fetchall()
-    sales = [{"kind": r["kind"], "receipt": r["receipt_no"], "method": r["payment"],
-              "amount": amount_value(r), "staff": r["staff"],
-              "proof": proof_url(base_url, conn, r["proof_id"]) if r["proof_id"] else ""} for r in rows]
+    sales = []
+    for r in rows:
+        payload = json.loads(r["payload_json"])
+        sales.append({"kind":r["kind"],"receipt":r["receipt_no"],"method":r["payment"],
+                      "amount":amount_value(r),"staff":r["staff"],
+                      "customerName":str(payload.get("customerName") or "")[:120],
+                      "plate":str(payload.get("plate") or "")[:40],
+                      "ticketNo":r["ticket_no"] or "",
+                      "proof":proof_url(base_url,conn,r["proof_id"]) if r["proof_id"] else ""})
     service_cents = sum(r["amount_cents"] or 0 for r in rows if r["kind"] == "service")
     food_cents = sum(r["amount_cents"] or 0 for r in rows if r["kind"] == "food")
     payment_cents = {}
@@ -477,7 +483,7 @@ def sync_live_orders(conn, body, actor):
                 or status not in ("OPEN","PAID","CANCELLED") or parse_ms(created) is None):
             raise AppError("Invalid live order identity or status.")
         clean = {"id":tid,"status":status,"createdAt":created}
-        for key, cap in (("ticketNo",100),("plate",40),("vehicle",120),("services",300),("detailers",250)):
+        for key, cap in (("ticketNo",100),("plate",40),("customerName",120),("vehicle",120),("services",300),("detailers",250)):
             value = order.get(key,"")
             if not isinstance(value,str) or len(value)>cap:
                 raise AppError("Invalid live order field.")
