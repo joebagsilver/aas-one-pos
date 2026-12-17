@@ -62,7 +62,9 @@
   .side:not(.aas-mobile-expanded) #nav>button:not(#aasMobileNavToggle):not([data-tab=home]):not([data-tab=checkout]):not([data-tab=tickets]):not([data-tab=food]){display:none}
   .side.aas-mobile-expanded #nav>button:not(#aasMobileNavToggle):not([data-tab=home]):not([data-tab=checkout]):not([data-tab=tickets]):not([data-tab=food]){order:10;grid-column:span 2;min-height:48px;font-size:14px}
   .side.aas-mobile-expanded #nav{grid-template-columns:repeat(5,minmax(0,1fr))}
-  .main{padding-bottom:calc(86px + env(safe-area-inset-bottom,0px))}
+  .main{padding-top:calc(12px + env(safe-area-inset-top,0px));padding-inline-start:max(12px,env(safe-area-inset-left,0px));padding-inline-end:max(12px,env(safe-area-inset-right,0px));padding-bottom:calc(86px + env(safe-area-inset-bottom,0px));max-width:100%;overflow-wrap:anywhere}
+  #staffSignOut,#refreshPOS,#staffAccounts{font-size:12px;min-height:44px;padding:8px 10px;margin:0 4px 6px 0;max-width:100%}
+  #queueStatus,#menuStatus{font-size:12px;line-height:1.4;margin:5px 0}
   .main input,.main select,.main textarea,.modal input,.modal select,.modal textarea{font-size:16px}
 }
 
