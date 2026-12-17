@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v32-iphone-safe-area';
+const CACHE = 'aas-one-pos-shell-v33-client-names';
 const SHELL = [
   './',
   './index.html',
