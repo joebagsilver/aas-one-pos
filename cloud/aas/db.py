@@ -61,6 +61,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL,
   actor_role TEXT, actor_name TEXT, device_id TEXT, target TEXT, result TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at);
+CREATE TABLE IF NOT EXISTS live_service_orders (
+  ticket_id TEXT PRIMARY KEY, account_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('OPEN','PAID','CANCELLED')),
+  created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS live_orders_status ON live_service_orders(status);
 CREATE TABLE IF NOT EXISTS sheet_outbox (
   id INTEGER PRIMARY KEY, source TEXT NOT NULL, row_key TEXT NOT NULL,
   enqueued_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,

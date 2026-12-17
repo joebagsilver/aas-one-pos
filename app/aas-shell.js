@@ -622,6 +622,7 @@
       '<div class="modal-actions"><button class="btn gold" data-action="print">Print / Save PDF</button><button class="btn" data-action="close">Close</button></div></div></div>';
   }
 
+  window.aasCombinedReceipt=combinedReceipt;
   function install() {
     if (typeof window.completeSale !== 'function' || window.completeSale.aasTab) return;
     var original = window.completeSale;
@@ -636,18 +637,21 @@
       if (method === 'Cash' && (!String(cart.tendered).trim() || !Number.isFinite(tendered) || tendered < grand)) {
         alert('Cash received must cover the wash and the lounge tab: at least ' + php(grand) + '.'); return;
       }
+      if (lines.some(function(l){return l.qty>100;})) { alert('A tab item exceeds 100 units. Review the tab before payment.'); return; }
       if (method === 'Cash') cart.tendered = String(Math.round((tendered - tabSum) * 100) / 100);
-      original.apply(this, arguments);
-      var paid = db.tickets.find(function (t) { return t.id === ticket.id; });
-      if (!paid || paid.status !== 'PAID') { if (method === 'Cash') cart.tendered = String(tendered); return; }
       var id = uid();
       var food = { id: id, queued: true, receiptNo: makeReceiptNo('FNB', id), createdAt: new Date().toISOString(), menuVersion: menu.version,
-        items: lines, total: tabSum, payment: method, tendered: method === 'Cash' ? tabSum : null, change: method === 'Cash' ? 0 : null,
+        ticketId:ticket.id,ticketNo:ticket.ticketNo,items: lines, total: tabSum, payment: method, tendered: method === 'Cash' ? tabSum : null, change: method === 'Cash' ? 0 : null,
         reference: method === 'Cash' ? '' : reference, cashier: actingStaff };
-      if (!localWrite('food', food)) { alert('The wash was paid but the lounge tab could not be saved. Record it in F&B Checkout.'); return; }
-      var all = tabs(); delete all[ticket.id]; saveTabs(all);
+      window.aasPendingFood=food;
+      try { original.apply(this, arguments); } finally { delete window.aasPendingFood; }
+      var paid = db.tickets.find(function (t) { return t.id === ticket.id; });
+      if (!paid || paid.status !== 'PAID') { if (method === 'Cash') cart.tendered = String(tendered); return; }
       var service = db.sales.find(function (s) { return s.id === paid.saleId; });
-      if (service) combinedReceipt(service, food, tendered);
+      var savedFood = ((db.operations&&db.operations.food)||[]).find(function(f){return f.id===id&&f.serviceSaleId===paid.saleId;});
+      if(!savedFood){alert('Combined payment needs review. Do not collect again.');return;}
+      var all = tabs(); delete all[ticket.id]; try{saveTabs(all);}catch(e){console.warn('Paid tab cleanup delayed');}
+      if (service) combinedReceipt(service, savedFood, tendered);
     };
     wrapped.aasTab = true;
     window.completeSale = wrapped;
@@ -1145,7 +1149,7 @@
   function install() {
     if (typeof window.receiptModal === 'function' && !window.receiptModal.aasBridge) {
       var rm = window.receiptModal;
-      window.receiptModal = function (s) { last = s && s.items ? payload(s) : null; return rm.apply(this, arguments); };
+      window.receiptModal = function (s) { var food=s&&((db.operations&&db.operations.food)||[]).find(function(f){return f.serviceSaleId===s.id;}); last = s && s.items ? payload(s,food) : null; if(food&&window.aasCombinedReceipt)return window.aasCombinedReceipt(s,food,s.payment==='Cash'?Number(s.tendered)+food.total:null); return rm.apply(this, arguments); };
       window.receiptModal.aasBridge = true;
     }
     if (typeof window.completeSale === 'function' && !window.completeSale.aasBridge) {
@@ -1157,7 +1161,7 @@
         var paid = t && db.tickets.find(function (x) { return x.id === t.id; });
         if (paid && paid.status === 'PAID') {
           var sale = db.sales.find(function (s) { return s.id === paid.saleId; });
-          var food = ((db.operations && db.operations.food) || []).filter(function (f) { return f.createdAt >= started; }).pop() || null;
+          var food = sale && ((db.operations && db.operations.food) || []).find(function (f) { return f.serviceSaleId === sale.id; }) || null;
           if (sale) {
             last = payload(sale, food); justPaid = true; topBar();
             // 1.0.9: on Receive Payment → 1) open the cash drawer, 2) print the customer copy automatically.
@@ -1271,3 +1275,26 @@
   window.addEventListener('load', function () { setTimeout(install, 50); setTimeout(install, 1500); });
 })();
 
+
+
+/* iPhone fixed shortcuts: uses the original nav, never bypasses role restrictions. */
+(function(){
+  function installMobileNav(){
+    var side=document.querySelector('.side'),nav=document.getElementById('nav');
+    if(!side||!nav||document.getElementById('aasMobileNavToggle'))return;
+    var labels={home:'Dashboard',checkout:'Order',tickets:'Billing',food:'F&B'};
+    function labelButtons(){
+      Object.keys(labels).forEach(function(key){var button=nav.querySelector('[data-tab="'+key+'"]');if(button)button.setAttribute('data-mobile-label',labels[key]);});
+    }
+    labelButtons();
+    var toggle=document.createElement('button');
+    toggle.id='aasMobileNavToggle';toggle.type='button';toggle.textContent='More';toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-controls','nav');nav.appendChild(toggle);
+    function setExpanded(open){side.classList.toggle('aas-mobile-expanded',open);toggle.setAttribute('aria-expanded',String(open));toggle.textContent=open?'Close':'More';}
+    toggle.addEventListener('click',function(){setExpanded(!side.classList.contains('aas-mobile-expanded'));});
+    nav.addEventListener('click',function(event){if(event.target.closest('button[data-tab],button[data-action]'))setExpanded(false);});
+    document.addEventListener('click',function(event){if(!side.contains(event.target))setExpanded(false);});
+    document.addEventListener('keydown',function(event){if(event.key==='Escape')setExpanded(false);});
+    if(window.MutationObserver)new MutationObserver(labelButtons).observe(nav,{childList:true,subtree:true});
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',installMobileNav);else installMobileNav();
+})();

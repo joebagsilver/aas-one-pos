@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="AestheticAutoSpaPOS">
 <link rel="stylesheet" href="aas-signin.css">
-<script src="aas-shell.js?v=27"></script>
+<script src="aas-shell.js?v=29"></script>
 <style>
 :root{--bg:#090b0d;--surface:#15171a;--surface2:#1d2024;--line:#343638;--muted:#a6a9ad;--gold:#ffd24b;--gold2:#e4aa18;--white:#f9f9fa;--green:#90dcaf;--red:#ffaaa3;--radius:16px;color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--white);margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px;border-radius:11px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{cursor:not-allowed;opacity:.45}
@@ -46,6 +46,28 @@
 }
 #managerDashboard .metric strong{overflow-wrap:anywhere}
 @media(max-width:690px){#managerDashboard .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}#managerDashboard .metric:first-child{grid-column:1/-1}#managerDashboard .metric{padding:12px}#managerDashboard .metric strong{font-size:21px}}
+
+/* Phone navigation: fixed, thumb-reachable shortcuts. The existing role-filtered nav is reused. */
+#aasMobileNavToggle{display:none}
+@media(max-width:690px) and (orientation:portrait){
+  .side{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:8;height:auto;max-height:65vh;max-height:65dvh;border-right:0;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px));display:block;overflow-y:auto;background:#101114;box-shadow:0 -5px 22px #0005}
+  .side .brand,.side .sidenote{display:none}
+  .side #nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;width:100%;margin:0;overflow:visible}
+  .side #nav>button{width:100%;min-width:0;min-height:52px;padding:5px 2px;display:flex;justify-content:center;text-align:center;align-items:center;white-space:normal;line-height:1.15;font-size:11px;gap:0;border-radius:9px;touch-action:manipulation}
+  .side #nav>button .ico{display:none}
+  .side #nav>button[data-mobile-label]{font-size:0}
+  .side #nav>button[data-mobile-label]::after{content:attr(data-mobile-label);font-size:11px;font-weight:800}
+  .side #nav>button[data-tab=home]{order:1}.side #nav>button[data-tab=checkout]{order:2}.side #nav>button[data-tab=tickets]{order:3}.side #nav>button[data-tab=food]{order:4}
+  .side #nav>#aasMobileNavToggle{display:flex;order:5}
+  .side:not(.aas-mobile-expanded) #nav>button:not(#aasMobileNavToggle):not([data-tab=home]):not([data-tab=checkout]):not([data-tab=tickets]):not([data-tab=food]){display:none}
+  .side.aas-mobile-expanded #nav>button:not(#aasMobileNavToggle):not([data-tab=home]):not([data-tab=checkout]):not([data-tab=tickets]):not([data-tab=food]){order:10;grid-column:span 2;min-height:48px;font-size:14px}
+  .side.aas-mobile-expanded #nav{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .main{padding-top:calc(12px + env(safe-area-inset-top,0px));padding-inline-start:max(12px,env(safe-area-inset-left,0px));padding-inline-end:max(12px,env(safe-area-inset-right,0px));padding-bottom:calc(86px + env(safe-area-inset-bottom,0px));max-width:100%;overflow-wrap:anywhere}
+  #staffSignOut,#refreshPOS,#staffAccounts{font-size:12px;min-height:44px;padding:8px 10px;margin:0 4px 6px 0;max-width:100%}
+  #queueStatus,#menuStatus{font-size:12px;line-height:1.4;margin:5px 0}
+  .main input,.main select,.main textarea,.modal input,.modal select,.modal textarea{font-size:16px}
+}
+
 </style>
 </head><body>
 <div class="app"><aside class="side"><div class="brand"><img id="brandLogo" alt="Official Aesthetic Auto Spa logo"><div><strong>AAS ONE POS</strong><small>AESTHETIC AUTO SPA</small></div></div><div class="nav" id="nav">
@@ -281,6 +303,11 @@ if(!vehicle){vehicle={id:uid(),plate,model:cart.model.trim(),type:cart.type,crea
 const ticket=currentTicket();
 const saleId=uid();
 const rec={id:saleId,queued:true,menuVersion:ticket.menuVersion,ticketId:ticket.id,ticketNo:ticket.ticketNo,cashier:actingStaff,receiptNo:makeReceiptNo('SER',saleId),createdAt:new Date().toISOString(),customerId:customer.id,vehicleId:vehicle.id,customerName:customer.name,phone:customer.phone||'',plate:vehicle.plate,model:ticket.draft.model,vehicleType:ticket.draft.type,items:items(),total:t,payment:cart.payment,tendered:cart.payment==='Cash'?tender:null,change:cart.payment==='Cash'?Number((tender-t).toFixed(2)):null,reference:cart.payment==='Cash'?'':cart.reference.trim(),notes:cart.notes.trim(),work:ticket.work ? {...ticket.work,doneAt:ticket.doneAt} : undefined};db.sales.push(rec);
+const linkedFood=window.aasPendingFood;
+if(linkedFood&&linkedFood.ticketId===ticket.id){
+  db.operations??={};db.operations.food??=[];
+  db.operations.food.push({...linkedFood,serviceSaleId:rec.id,customerId:rec.customerId,customerName:rec.customerName,plate:rec.plate,ticketNo:rec.ticketNo,createdAt:rec.createdAt});
+}
 ticket.status='PAID';ticket.paidAt=rec.createdAt;ticket.saleId=rec.id;
 trace('PAYMENT_RECORDED',ticket,rec.receiptNo);
 if(!persist()){
@@ -863,6 +890,7 @@ function pairScreen() {
 
 function currentFood() {
   return (menu?.food ?? []).flatMap(item=>{
+    if(item.active===false)return [];
     const qty = Number(foodDraft.qty[item.id]);
     if (!Number.isInteger(qty) || qty < 1 || qty > 100) return [];
     return [{id:item.id,name:item.name,price:item.price,qty,amount:Math.round(item.price*100)*qty/100}];
@@ -879,7 +907,7 @@ function renderFood() {
     foodVersion = menu?.version;
   }
   const inventory = new Map((ops?.version===menu?.version ? ops?.food ?? [] : []).map(row=>[row.id,row]));
-  const tiles = (menu?.food ?? []).map(item=>{
+  const tiles = (menu?.food ?? []).filter(item=>item.active!==false).map(item=>{
     const balance = inventory.get(item.id);
     const stock = balance?.stockCountedAt ?
       `Last synced stock: ${balance.stock}${balance.stock<=balance.lowStock?' · Low stock':''}` :
@@ -887,7 +915,8 @@ function renderFood() {
     return `<div class="panel field"><label for="qty-${item.id}">${esc(item.name)} · ${php(item.price)}</label>
       <input id="qty-${item.id}" data-food-qty="${item.id}" type="number" min="0" max="100" step="1" value="${esc(foodDraft.qty[item.id] ?? '')}" placeholder="Quantity"><small>${stock}</small></div>`;
   }).join('');
-  return head('F&B Checkout','Record café and snack sales on a separate receipt.') +
+  return head('Food & Beverage','Sell separately or add items to a customer wash order.') +
+    (access&&['owner','cfo'].includes(access.role)?'<div class="buttons"><button class="btn gold" data-action="ownerMenu">Manage food & drink items / prices</button></div>':'') +
     `<form class="stack" id="foodCheckout"><div class="services">${tiles || '<p>Connect the cashier device to load the F&B menu.</p>'}</div>
       <div class="panel field"><label for="foodPayment">Payment</label><select id="foodPayment">${METHODS.map(method=>
         `<option ${foodDraft.payment===method?'selected':''}>${method}</option>`).join('')}</select>
@@ -1541,6 +1570,57 @@ function manilaDay() {
   return get('year')+'-'+get('month')+'-'+get('day');
 }
 
+// V2 only: heartbeat open orders and publish terminal snapshots, independently of sales sync.
+let liveOrderSending=false;
+const liveOrderAck=new Map();
+const liveOrderSeenKey='aas_live_order_seen_v2';
+let liveOrderSeen={};
+try{liveOrderSeen=JSON.parse(localStorage.getItem(liveOrderSeenKey)||'{}')||{};}catch{}
+function rememberLiveOrder(order){
+  if(order.status==='OPEN')liveOrderSeen[order.id]=true;else delete liveOrderSeen[order.id];
+  try{localStorage.setItem(liveOrderSeenKey,JSON.stringify(liveOrderSeen));}catch{}
+}
+async function syncLiveOrders(){
+  if(liveOrderSending||!hostedPasswordPOS()||!hasPOSConnection()||!access?.passwordSession||!navigator.onLine)return;
+  const token=access.accessKey;
+  const payload=(db.tickets||[]).filter(t=>t.status==='OPEN'||liveOrderSeen[t.id]||liveOrderAck.has(t.id)||
+      (t.status==='PAID'&&((db.sales||[]).some(s=>s.id===t.saleId&&localDate(s.createdAt)===manilaDay())))||
+      (t.status==='CANCELLED'&&localDate(t.cancelledAt)===manilaDay()))
+    .map(t=>({id:t.id,status:t.status,createdAt:t.createdAt,
+      ticketNo:String(t.ticketNo||'').slice(0,100),plate:String(t.draft?.plate||'').slice(0,40),
+      customerName:String(t.draft?.customerName||'').slice(0,120),
+      vehicle:String(t.draft?.model||'').slice(0,120),
+      services:(t.items||[]).map(x=>x.name).join(' + ').slice(0,300),
+      detailers:(t.work?.staff||[]).map(x=>x.name).join(' + ').slice(0,250)}))
+    .filter(t=>t.status==='OPEN'||liveOrderAck.get(t.id)!==JSON.stringify(t));
+  if(!payload.length)return;
+  liveOrderSending=true;
+  try{
+    for(let i=0;i<payload.length;i+=30){
+      if(access?.accessKey!==token)return;
+      const batch=payload.slice(i,i+30);
+      const response=await menuRequest({action:'syncLiveOrders',...accessFields(),orders:batch},accessEndpoint);
+      (response.results||[]).forEach(r=>{if(r.accepted){const order=batch.find(t=>t.id===r.id);if(order){liveOrderAck.set(r.id,JSON.stringify(order));rememberLiveOrder(order);}}});
+    }
+  }catch(error){console.warn('Live order sync delayed:',error.message);}
+  finally{liveOrderSending=false;}
+}
+setInterval(syncLiveOrders,10000);
+window.addEventListener('online',syncLiveOrders);
+
+async function refreshLiveOrders(root,token){
+  const panel=root.querySelector('#managerLiveOrders');
+  if(!panel)return;
+  try{
+    const response=await menuRequest({action:'liveOrdersView',...accessFields()},accessEndpoint);
+    if(!root.isConnected||access?.accessKey!==token)return;
+    if(!Array.isArray(response.orders))throw Error('Live order data unavailable');
+    const rows=response.orders;
+    panel.innerHTML='<h2>Open wash orders · '+rows.length+'</h2><p class="note">Assigned orders are marked assigned / in wash, not confirmed physically washing. Updated '+esc(new Date(response.serverTime).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila'}))+'</p>'+
+      (rows.map(t=>{const stale=Date.now()-Date.parse(t.lastSeenAt)>60000;return '<div class="line"><span><b>'+esc(t.customerName||'Client name unavailable')+'</b><small>'+esc(t.plate)+' · '+esc(t.vehicle)+'</small><small>'+esc(t.ticketNo)+' · '+esc(t.services)+' · '+esc(t.detailers||'Unassigned')+'</small><small>'+esc(stale?'STALE — cashier last seen '+humanDate(t.lastSeenAt):(t.detailers?'ASSIGNED / IN WASH':'WAITING FOR ASSIGNMENT'))+'</small></span></div>';}).join('')||'<p class="note">No synced open orders. Unsynced or legacy-device orders may not appear.</p>');
+  }catch(error){if(root.isConnected&&access?.accessKey===token)panel.innerHTML='<h2>Open wash orders</h2><p class="note">Live monitoring unavailable: '+esc(error.message)+'</p>';}
+}
+
 let managerDashboardDay=manilaDay();
 let managerDashboardLoading=false;
 function managerDashboard() {
@@ -1551,8 +1631,9 @@ function managerDashboard() {
     <div class="heading"><div><div class="eyebrow">AESTHETIC AUTO SPA</div><h1>${access.role==='owner'?'Owner':'CFO'} Dashboard</h1><p>Welcome, ${esc(access.name)}</p></div></div>
     <div class="panel formgrid"><div class="field"><label for="managerSalesDate">Sales date</label><input id="managerSalesDate" type="date" value="${esc(managerDashboardDay)}"></div><div class="field"><label>Central sales ledger</label><button class="btn gold" id="managerRefreshSales">Refresh sales</button></div><p class="note" id="managerSalesStatus" aria-live="polite">Loading posted sales…</p></div>
     <div id="managerSalesMetrics" class="metrics" aria-live="polite"><div class="metric"><span>Synced sales</span><strong>—</strong></div><div class="metric"><span>Paid service orders</span><strong>—</strong></div><div class="metric"><span>F&amp;B sales</span><strong>—</strong></div></div>
+    <section id="managerLiveOrders" class="panel"><h2>Open wash orders</h2><p class="note">Loading live orders…</p></section>
     <section id="managerSalesBreakdown" class="panel"><h2>Payment breakdown</h2><p class="note">Waiting for central ledger…</p></section>
-    <section class="panel"><div class="ptitle">Manage operations</div><div class="buttons"><button class="btn gold" data-aas-go="order">New Service Order</button><button class="btn" data-aas-go="billing">Billing</button><button class="btn" data-tab="finance">Sales history &amp; incentives</button><button class="btn" data-action="ownerMenu">Manage prices &amp; services</button></div><p class="note">Open service orders are currently tracked on the device that created them. Paid and synced sales are shown from all devices.</p></section>
+    <section class="panel"><div class="ptitle">Manage operations</div><div class="buttons"><button class="btn gold" data-aas-go="order">New Service Order</button><button class="btn" data-aas-go="billing">Billing</button><button class="btn" data-tab="finance">Sales history &amp; incentives</button><button class="btn" data-action="ownerMenu">Manage prices &amp; services</button></div><p class="note">Open orders reflect synced V2 cashier devices; offline and legacy devices may not appear.</p></section>
     <section id="managerRecentSales" class="panel"><h2>Recent posted sales</h2><p class="note">Loading…</p></section>
   </section>`;
   const date=main.querySelector('#managerSalesDate');
@@ -1567,6 +1648,7 @@ async function refreshManagerDashboard(){
   const status=root.querySelector('#managerSalesStatus');
   managerDashboardLoading=true;
   status.textContent='Updating central ledger…';
+  void refreshLiveOrders(root,token);
   try {
     const result=await menuRequest({action:'financeView',...accessFields(),day},accessEndpoint);
     if(!root.isConnected||access?.accessKey!==token||managerDashboardDay!==day)return;
@@ -1582,7 +1664,7 @@ async function refreshManagerDashboard(){
       ['Voided sales',String(summary.voidCount)]
     ].map(([label,value])=>`<div class="metric"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
     root.querySelector('#managerSalesBreakdown').innerHTML='<h2>Payment breakdown</h2>'+(['Cash','GCash','Maya','Card'].map(method=>`<div class="line"><span>${method}</span><b>${moneyCents(summary.paymentCents[method]||0)}</b></div>`).join(''));
-    root.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2>'+(result.sales.slice(-15).reverse().map(row=>`<div class="line"><span>${esc(row.receipt)}<small>${esc(row.staff)} · ${esc(row.method)} · ${row.kind==='service'?'Auto Spa':'F&B'}</small></span><b>${php(row.amount)}</b></div>`).join('')||'<p class="note">No posted sales for this date.</p>');
+    root.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2>'+(result.sales.slice(-15).reverse().map(row=>`<div class="line"><span><b>${esc(row.customerName||'Client name unavailable')}</b><small>${esc(row.plate||'')} ${esc(row.receipt)}</small><small>${esc(row.staff)} · ${esc(row.method)} · ${row.kind==='service'?'Auto Spa':'F&B'}</small></span><b>${php(row.amount)}</b></div>`).join('')||'<p class="note">No posted sales for this date.</p>');
     status.textContent='Synced across devices · Updated '+new Date().toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'numeric',minute:'2-digit'});
   } catch(error){if(root.isConnected)status.textContent='Not refreshed: '+error.message+' · Existing figures may be stale.';}
   finally{managerDashboardLoading=false;if(root.isConnected&&managerDashboardDay!==day)void refreshManagerDashboard();}
