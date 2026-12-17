@@ -951,6 +951,7 @@
       if (tab === 'finance' && !owner && !cfo) tab = 'home';
       if (tab === 'finance') { financeScreen(); return; }
       if (tab === 'home') { dashboard(); return; }
+      if ((owner||cfo)&&hostedPasswordPOS()&&['customers','transactions','tickets'].indexOf(tab)!==-1) { managerLocalBilling=false; managerRecordsScreen(tab); return; }
       accessRender();
     };
     r.aasDash = true;
