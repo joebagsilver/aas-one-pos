@@ -1275,3 +1275,26 @@
   window.addEventListener('load', function () { setTimeout(install, 50); setTimeout(install, 1500); });
 })();
 
+
+
+/* iPhone fixed shortcuts: uses the original nav, never bypasses role restrictions. */
+(function(){
+  function installMobileNav(){
+    var side=document.querySelector('.side'),nav=document.getElementById('nav');
+    if(!side||!nav||document.getElementById('aasMobileNavToggle'))return;
+    var labels={home:'Dashboard',checkout:'Order',tickets:'Billing',food:'F&B'};
+    function labelButtons(){
+      Object.keys(labels).forEach(function(key){var button=nav.querySelector('[data-tab="'+key+'"]');if(button)button.setAttribute('data-mobile-label',labels[key]);});
+    }
+    labelButtons();
+    var toggle=document.createElement('button');
+    toggle.id='aasMobileNavToggle';toggle.type='button';toggle.textContent='More';toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-controls','nav');nav.appendChild(toggle);
+    function setExpanded(open){side.classList.toggle('aas-mobile-expanded',open);toggle.setAttribute('aria-expanded',String(open));toggle.textContent=open?'Close':'More';}
+    toggle.addEventListener('click',function(){setExpanded(!side.classList.contains('aas-mobile-expanded'));});
+    nav.addEventListener('click',function(event){if(event.target.closest('button[data-tab],button[data-action]'))setExpanded(false);});
+    document.addEventListener('click',function(event){if(!side.contains(event.target))setExpanded(false);});
+    document.addEventListener('keydown',function(event){if(event.key==='Escape')setExpanded(false);});
+    if(window.MutationObserver)new MutationObserver(labelButtons).observe(nav,{childList:true,subtree:true});
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',installMobileNav);else installMobileNav();
+})();
