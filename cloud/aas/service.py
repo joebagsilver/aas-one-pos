@@ -463,6 +463,53 @@ def attach_payment_proof(conn, body, data_dir):
     return {"attached": True}
 
 
+# Live service-order monitoring is separate from the financial ledger.
+def sync_live_orders(conn, body, actor):
+    orders = body.get("orders")
+    if not isinstance(orders, list) or not 1 <= len(orders) <= 30:
+        raise AppError("Invalid live order batch.")
+    results = []
+    for order in orders:
+        if not isinstance(order, dict):
+            raise AppError("Invalid order.")
+        tid, status, created = order.get("id"), order.get("status"), order.get("createdAt")
+        if (not isinstance(tid,str) or not TICKET_RE.fullmatch(tid)
+                or status not in ("OPEN","PAID","CANCELLED") or parse_ms(created) is None):
+            raise AppError("Invalid live order identity or status.")
+        clean = {"id":tid,"status":status,"createdAt":created}
+        for key, cap in (("ticketNo",100),("plate",40),("vehicle",120),("services",300),("detailers",250)):
+            value = order.get(key,"")
+            if not isinstance(value,str) or len(value)>cap:
+                raise AppError("Invalid live order field.")
+            clean[key] = value
+        prior = conn.execute("SELECT account_id,status,created_at FROM live_service_orders WHERE ticket_id=?", (tid,)).fetchone()
+        if prior and (prior["account_id"] != actor["id"] and actor["role"] not in ("owner","cfo")
+                      or prior["created_at"] != created):
+            results.append({"id":tid,"accepted":False}); continue
+        # Never reopen a terminal order from a stale offline browser.
+        if prior and prior["status"] != "OPEN":
+            results.append({"id":tid,"accepted":True}); continue
+        conn.execute("INSERT INTO live_service_orders(ticket_id,account_id,status,created_at,last_seen_at,payload_json) "
+                     "VALUES(?,?,?,?,?,?) ON CONFLICT(ticket_id) DO UPDATE SET "
+                     "status=excluded.status,last_seen_at=excluded.last_seen_at,payload_json=excluded.payload_json",
+                     (tid,actor["id"],status,created,iso_now(),js_stringify(clean)))
+        results.append({"id":tid,"accepted":True})
+    return {"results":results}
+
+
+def live_orders_view(conn):
+    rows = conn.execute("SELECT * FROM live_service_orders WHERE status='OPEN' ORDER BY created_at").fetchall()
+    orders = []
+    for row in rows:
+        order = json.loads(row["payload_json"])
+        # A synced payment closes monitoring even if the terminal snapshot was delayed.
+        sale = conn.execute("SELECT 1 FROM events WHERE kind='service' AND status='POSTED' AND json_extract(payload_json,'$.ticketId')=? LIMIT 1",
+                            (order["id"],)).fetchone()
+        if not sale:
+            orders.append({**order,"lastSeenAt":row["last_seen_at"]})
+    return {"orders":orders,"serverTime":iso_now()}
+
+
 # ---------------- Dispatcher (doPost) ----------------
 
 OWNER_ACTIONS = ("ownerMenu", "menuEdit", "approvePrice", "pairDevice", "voidSale", "weeklyIncentives",
@@ -476,6 +523,13 @@ def handle(conn, body, *, data_dir, base_url):
     action = body.get("action")
     latest = lambda: latest_menu(conn)  # noqa: E731
 
+    if action in ("syncLiveOrders", "liveOrdersView"):
+        from . import password_auth
+        if db.get_setting(conn,"password_only","0") != "1":
+            raise Denied("Live order monitoring requires standalone password access.")
+        roles = ("owner","cfo") if action == "liveOrdersView" else ("owner","cfo","cashier")
+        actor = password_auth.session(conn, body.get("accessKey"), roles)
+        return live_orders_view(conn) if action == "liveOrdersView" else sync_live_orders(conn, body, actor)
     if action == "passwordSignIn":
         from . import password_auth
         return password_auth.signin(conn, body, latest)
