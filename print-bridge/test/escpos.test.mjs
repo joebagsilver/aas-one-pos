@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { receipt, testSlip, visibleLines, row, wrap, peso, ascii, drawerKick } from '../escpos.mjs';
+import { receipt, report, testSlip, visibleLines, row, wrap, peso, ascii, drawerKick } from '../escpos.mjs';
 
 const long = {
   ticketNo: 'SO-20261217-0042', receiptNo: 'SER-20261217-ABCDEF123456', foodReceiptNo: 'FNB-20261217-XYZ',
@@ -44,4 +44,19 @@ test('helpers', () => {
   assert.equal(ascii('₱100 – Ñiño × 2'), 'P100 - Nino x 2');
   assert.equal(row('TOTAL', 'P1.00', 32).length, 33);
   assert.deepEqual(wrap('abcdefghij', 4), ['abcd', 'efgh', 'ij']);
+});
+
+test('sales report fits 58mm and 80mm paper and keeps every figure', () => {
+  const doc = { title: 'DAILY SALES REPORT', subtitle: 'Thursday, December 17, 2026 - printed by Owner',
+    lines: [{ head: 'SUMMARY' }, { row: ['Gross sales', 'P12,345.50'], bold: true }, { row: ['Voided (2)', '-P800.00'] },
+      { rule: '=' }, { row: ['NET SALES', 'P11,545.50'], bold: true }, { rule: '-' },
+      { row: ['SER-20261217-ABCDEF123456 Maria Concepcion Dela Cruz GCash', 'P1,250.00'] }, { text: 'End of report', center: true },
+      null, 'junk', { rule: 'x' }] };
+  for (const mm of [58, 80]) {
+    const job = report(doc, { paperMm: mm });
+    for (const l of visibleLines(job)) assert.ok(l.cols <= (mm === 58 ? 32 : 48), `${l.cols}: "${l.text}"`);
+    const text = visibleLines(job).map(l => l.text).join('\n');
+    for (const s of ['AESTHETIC AUTO SPA', 'DAILY SALES REPORT', 'P12,345.50', '-P800.00', 'P11,545.50', 'P1,250.00', 'End of report']) assert.ok(text.includes(s), s);
+  }
+  assert.ok(report({}).length > 0, 'empty report still prints a header');
 });

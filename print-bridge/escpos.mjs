@@ -105,6 +105,25 @@ export function receipt(r, opts = {}) {
   return s + FEED(4) + CUT;
 }
 
+// Sales reports (daily / weekly) laid out by the POS as simple lines, so the bridge needs no report logic.
+// doc = { title, subtitle, lines: [ {row:[label,value], bold}, {rule:'-'|'='}, {head:'TEXT'}, {text, center} ] }
+export function report(doc, opts = {}) {
+  const W = columnsFor(opts.paperMm || 58);
+  const lines = Array.isArray(doc && doc.lines) ? doc.lines.slice(0, 3000) : [];
+  let s = RESET + CENTER + BOLD + 'AESTHETIC AUTO SPA\n' + NOBOLD;
+  if (doc && doc.title) s += BOLD + TALL + wrap(doc.title, W).join('\n') + '\n' + NORMAL + NOBOLD;
+  if (doc && doc.subtitle) s += wrap(doc.subtitle, W).join('\n') + '\n';
+  s += '='.repeat(W) + '\n' + LEFT;
+  for (const l of lines) {
+    if (!l || typeof l !== 'object') continue;
+    if (l.rule) s += String(l.rule).charAt(0).replace(/[^-=*.]/, '-').repeat(W) + '\n';
+    else if (l.head) s += BOLD + wrap(l.head, W).join('\n') + '\n' + NOBOLD;
+    else if (Array.isArray(l.row)) s += (l.bold ? BOLD : '') + row(l.row[0], l.row[1] ?? '', W) + (l.bold ? NOBOLD : '');
+    else if (l.text != null) s += (l.center ? CENTER : '') + wrap(l.text, W).join('\n') + '\n' + (l.center ? LEFT : '');
+  }
+  return s + FEED(4) + CUT;
+}
+
 export function testSlip(info = {}, opts = {}) {
   const W = columnsFor(opts.paperMm || 58);
   const rule = ch => ch.repeat(W) + '\n';

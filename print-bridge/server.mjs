@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import * as escpos from './escpos.mjs';
 import * as tx from './transports.mjs';
 
-export const VERSION = '2.0.0';
+export const VERSION = '2.1.0';
 const PORT = Number(process.env.AAS_PRINT_PORT || 4000);
 const HOME = process.env.AAS_BRIDGE_HOME || (tx.IS_WIN
   ? path.join(process.env.LOCALAPPDATA || os.homedir(), 'AASPrintBridge')
@@ -134,7 +134,7 @@ function reply(req, res, code, body) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let b = '';
-    req.on('data', c => { b += c; if (b.length > 100000) { reject(new Error('Too large')); req.destroy(); } });
+    req.on('data', c => { b += c; if (b.length > 400000) { reject(new Error('Too large')); req.destroy(); } });
     req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch { reject(new Error('Invalid JSON')); } });
   });
 }
@@ -174,6 +174,11 @@ export function handler(req, res) {
     if (config.drawerMode === 'off') return reply(req, res, 200, { ok: true, drawer: 'disabled' });
     return deliver(escpos.INIT + escpos.drawerKick(config.drawerMode))
       .then(() => reply(req, res, 200, { ok: true, drawer: 'opened', mode: config.drawerMode }), fail(req, res));
+  }
+  if (route === 'POST /print-report') {
+    return readBody(req).then(doc => deliver(escpos.report(doc, { paperMm: config.paperMm }))
+      .then(used => reply(req, res, 200, { ok: true, printed: 'report', via: used && used.label }), fail(req, res)),
+      e => reply(req, res, 400, { ok: false, error: e.message }));
   }
   if (route === 'POST /print-receipt') {
     return readBody(req).then(r => printReceipt(r).then(out => reply(req, res, 200, out), fail(req, res)),
