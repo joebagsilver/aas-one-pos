@@ -6,11 +6,11 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v30-linked-fnb';
+const CACHE = 'aas-one-pos-shell-v31-phone-navigation';
 const SHELL = [
   './',
   './index.html',
-  './aas-shell.js?v=28',
+  './aas-shell.js?v=29',
   './aas-signin.css',
   './img/signin-bg.jpg',
   './img/logo.png',
