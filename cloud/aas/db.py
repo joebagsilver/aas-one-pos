@@ -65,6 +65,14 @@ CREATE TABLE IF NOT EXISTS deleted_sales (
   id INTEGER PRIMARY KEY, sale_uuid TEXT NOT NULL, kind TEXT NOT NULL, deleted_at TEXT NOT NULL,
   deleted_by TEXT NOT NULL, reason TEXT NOT NULL, receipt_no TEXT, business_day TEXT, payment TEXT,
   amount_cents INTEGER, event_json TEXT NOT NULL, void_json TEXT, proof_json TEXT);
+CREATE TABLE IF NOT EXISTS drawer_closings (
+  id INTEGER PRIMARY KEY, business_day TEXT NOT NULL, closed_at TEXT NOT NULL,
+  closed_by TEXT NOT NULL, closed_role TEXT NOT NULL, device_id TEXT,
+  opening_float_cents INTEGER NOT NULL, denominations_json TEXT NOT NULL, counted_cents INTEGER NOT NULL,
+  payouts_cents INTEGER NOT NULL DEFAULT 0, payouts_note TEXT NOT NULL DEFAULT '',
+  cash_sales_cents INTEGER NOT NULL, expected_cents INTEGER NOT NULL, variance_cents INTEGER NOT NULL,
+  payments_json TEXT NOT NULL, sales_count INTEGER NOT NULL, notes TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS drawer_closings_day ON drawer_closings(business_day);
 CREATE TABLE IF NOT EXISTS sheet_outbox (
   id INTEGER PRIMARY KEY, source TEXT NOT NULL, row_key TEXT NOT NULL,
   enqueued_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,

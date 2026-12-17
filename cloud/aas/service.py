@@ -476,6 +476,87 @@ def delete_test_sale(conn, body, actor):
     return {"deleted": True, "onServer": True, "receipt": row["receipt_no"]}
 
 
+# Bills and coins counted at closing, in centavos.
+DENOMINATIONS = (100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 100, 25)
+
+
+def cents_field(value, label, limit=100000000):
+    if value in (None, ""):
+        return 0
+    if not money(value) or value < 0 or value * 100 > limit:
+        raise AppError("Enter a valid amount for " + label + ".")
+    return js_round(value * 100)
+
+
+def drawer_day_cash(conn, day):
+    rows = conn.execute(
+        "SELECT payment, amount_cents FROM events e WHERE e.kind IN ('service','food') AND e.status='POSTED' "
+        "AND e.business_day=? AND NOT EXISTS (SELECT 1 FROM voids v WHERE v.id='void-'||e.kind||'-'||e.client_uuid)",
+        (day,)).fetchall()
+    payments = {}
+    for r in rows:
+        payments[r["payment"] or "Other"] = payments.get(r["payment"] or "Other", 0) + (r["amount_cents"] or 0)
+    return payments, len(rows)
+
+
+def closing_view(row):
+    return {"id": row["id"], "day": row["business_day"], "closedAt": row["closed_at"], "closedBy": row["closed_by"],
+            "role": row["closed_role"], "openingFloatCents": row["opening_float_cents"],
+            "denominations": json.loads(row["denominations_json"]), "countedCents": row["counted_cents"],
+            "payoutsCents": row["payouts_cents"], "payoutsNote": row["payouts_note"],
+            "cashSalesCents": row["cash_sales_cents"], "expectedCents": row["expected_cents"],
+            "varianceCents": row["variance_cents"], "payments": json.loads(row["payments_json"]),
+            "salesCount": row["sales_count"], "notes": row["notes"]}
+
+
+def close_drawer(conn, body, actor, device):
+    """End-of-day drawer closing. Expected cash in drawer = opening float + cash sales (central ledger, voids
+    excluded) - cash paid out. Variance = counted - expected (negative = short)."""
+    day = body.get("day")
+    if not isinstance(day, str) or not DAY_RE.fullmatch(day):
+        raise AppError("Choose the business day to close.")
+    counts = body.get("denominations")
+    if not isinstance(counts, dict):
+        raise AppError("Enter the bill and coin count.")
+    clean, counted = {}, 0
+    for d in DENOMINATIONS:
+        n = counts.get(str(d), 0)
+        if n in (None, ""):
+            n = 0
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0 or n > 100000:
+            raise AppError("Bill and coin counts must be whole numbers.")
+        if n:
+            clean[str(d)] = n
+            counted += d * n
+    opening = cents_field(body.get("openingFloat"), "opening float")
+    payouts = cents_field(body.get("payouts"), "cash paid out")
+    note, notes = body.get("payoutsNote") or "", body.get("notes") or ""
+    if not isinstance(note, str) or not isinstance(notes, str) or len(note) > 200 or len(notes) > 500:
+        raise AppError("Notes are too long.")
+    if payouts and len(note.strip()) < 3:
+        raise AppError("Say what the cash paid out was for.")
+    payments, count = drawer_day_cash(conn, day)
+    cash_sales = payments.get("Cash", 0)
+    expected = opening + cash_sales - payouts
+    variance = counted - expected
+    cur = conn.execute(
+        "INSERT INTO drawer_closings(business_day,closed_at,closed_by,closed_role,device_id,opening_float_cents,"
+        "denominations_json,counted_cents,payouts_cents,payouts_note,cash_sales_cents,expected_cents,variance_cents,"
+        "payments_json,sales_count,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (day, iso_now(), actor["name"], actor["role"], device, opening, json.dumps(clean), counted, payouts,
+         note.strip(), cash_sales, expected, variance, json.dumps(payments), count, notes.strip()))
+    db.audit(conn, "closeDrawer", "ok", role=actor["role"], name=actor["name"], device=device,
+             target=day + " variance " + str(variance))
+    return {"closing": closing_view(conn.execute("SELECT * FROM drawer_closings WHERE id=?", (cur.lastrowid,)).fetchone())}
+
+
+def drawer_closings(conn, day):
+    if not isinstance(day, str) or not DAY_RE.fullmatch(day):
+        raise AppError("Choose a day.")
+    rows = conn.execute("SELECT * FROM drawer_closings WHERE business_day=? ORDER BY id", (day,)).fetchall()
+    return {"closings": [closing_view(r) for r in rows]}
+
+
 def proof_url(base_url, conn, proof_id):
     key = db.get_setting(conn, "approval_key") or ""
     sig = base64.urlsafe_b64encode(hmac.new(key.encode(), ("proof:" + proof_id).encode(),
@@ -630,6 +711,15 @@ def handle(conn, body, *, data_dir, base_url):
             return {"report": sales_report(conn, body.get("start"), body.get("end"))}
         return (finance_view(conn, body.get("day"), base_url) if action == "financeView"
                 else weekly_incentives(conn, body.get("saturday")))
+    if action == "closeDrawer":
+        actor, device = auth.cashier_access(conn, body, latest)
+        return close_drawer(conn, body, actor, device)
+    if action == "drawerClosings":
+        if body.get("ownerPin"):
+            auth.verify_pin(conn, body["ownerPin"])
+        else:
+            auth.staff_access(conn, body, ("cfo",), latest)
+        return drawer_closings(conn, body.get("day"))
     if action == "shampooYield":
         auth.cashier_access(conn, body, latest)
         return {"releases": shampoo_yield(conn)}

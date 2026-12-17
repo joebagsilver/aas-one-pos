@@ -293,7 +293,10 @@
       return Promise.resolve('A4 report opened in the print dialog.');
     }
     r.running = runningOrders(r.end);
-    var doc = slip(r, weekly, withDetails);
+    return sendSlip(slip(r, weekly, withDetails));
+  }
+  // 58mm: thermal printer through the bridge; the print dialog when the bridge is off or older than 2.1.
+  function sendSlip(doc) {
     return bridgeReady().then(function (h) {
       if (!h) { browserPrint(slipHtml(doc)); return 'Receipt printer bridge not reachable - print dialog opened instead.'; }
       return fetch(BRIDGE + '/print-report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc) })
@@ -366,5 +369,5 @@
   });
   new MutationObserver(addButtons).observe(document.documentElement, { childList: true, subtree: true });
   addButtons();
-  window.aasSalesReport = { open: open, slip: slip, slipHtml: slipHtml, a4Html: a4Html, fitOnePage: fitOnePage, runningOrders: runningOrders };
+  window.aasSalesReport = { open: open, slip: slip, slipHtml: slipHtml, a4Html: a4Html, fitOnePage: fitOnePage, runningOrders: runningOrders, sendSlip: sendSlip, browserPrint: browserPrint };
 })();
