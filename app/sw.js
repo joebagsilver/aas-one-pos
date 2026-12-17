@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v28-cash-received';
+const CACHE = 'aas-one-pos-shell-v29-live-owner-monitor';
 const SHELL = [
   './',
   './index.html',
