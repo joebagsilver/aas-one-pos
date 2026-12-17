@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="AestheticAutoSpaPOS">
 <link rel="stylesheet" href="aas-signin.css">
-<script src="aas-shell.js?v=29"></script>
+<script src="aas-shell.js?v=30"></script>
 <style>
 :root{--bg:#090b0d;--surface:#15171a;--surface2:#1d2024;--line:#343638;--muted:#a6a9ad;--gold:#ffd24b;--gold2:#e4aa18;--white:#f9f9fa;--green:#90dcaf;--red:#ffaaa3;--radius:16px;color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--white);margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px;border-radius:11px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{cursor:not-allowed;opacity:.45}
@@ -1621,6 +1621,74 @@ async function refreshLiveOrders(root,token){
   }catch(error){if(root.isConnected&&access?.accessKey===token)panel.innerHTML='<h2>Open wash orders</h2><p class="note">Live monitoring unavailable: '+esc(error.message)+'</p>';}
 }
 
+// Owner/CFO central records: read-only history across all V2 cashier devices.
+let managerLocalBilling=false;
+function managerRecordsScreen(mode){
+  const main=document.getElementById('content');
+  if(main.querySelector('#centralRecords')?.dataset.mode===mode)return;
+  main.innerHTML=`<section id="centralRecords" data-mode="${esc(mode)}" class="stack">
+    <div class="heading"><div><h1>${mode==='tickets'?'Billing · All devices':mode==='customers'?'Client & Vehicle Records':'Transaction History'}</h1><p>Central V2 records · select any client or transaction to view details.</p></div></div>
+    ${mode==='tickets'?'<section class="panel" id="centralOpenOrders"><h2>Ongoing wash orders</h2><p class="note">Loading…</p></section><button class="btn" id="centralLocalBilling">Open local cashier billing</button>':''}
+    <form id="centralSearch" class="panel formgrid"><label>Search client, plate, vehicle or receipt<input id="centralQuery" type="search" maxlength="120" placeholder="Search records"></label><label>Date (optional)<input id="centralDate" type="date" value="${mode==='tickets'?esc(manilaDay()):''}"></label><button class="btn gold" type="submit">Search / Refresh</button></form>
+    <p class="note" id="centralRecordStatus" role="status">Loading…</p><div id="centralRecordList"></div><button id="centralNext" class="btn" hidden>Load more</button>
+  </section>`;
+  const root=main.querySelector('#centralRecords'),token=access.accessKey;
+  root.querySelector('#centralLocalBilling')?.addEventListener('click',()=>{managerLocalBilling=true;main.innerHTML=window.showTickets()+'<button type="button" class="btn" id="centralBack">Back to all devices</button>';main.querySelector('#centralBack').onclick=()=>{managerLocalBilling=false;managerRecordsScreen(mode);};});
+  let history=[],offset=0,generation=0;
+  function saleCard(row){
+    const title=row.customerName||'Client name unavailable';
+    const test=/^LEOJ\s+BAGTAS\s+TEST(?:\s+\d+)?$/i.test(title.trim());
+    return `<details class="panel" style="margin-bottom:10px"><summary style="cursor:pointer;min-height:44px"><b>${esc(title)}</b> · ${php(row.amount)}<small style="display:block">${esc(row.model||'')} ${esc(row.plate||'')} · ${esc(row.status)} · ${esc(humanDate(row.date))}</small></summary>
+      <p><strong>Vehicle:</strong> ${esc(row.model||'Not supplied')} · ${esc(row.plate||'Not supplied')}</p><p><strong>Service order:</strong> ${esc(row.ticketNo||'—')}</p>
+      ${(row.items||[]).map(i=>`<div class="line"><span>${esc(i.qty>1?i.qty+' × ':'')}${esc(i.name)}</span><b>${php(i.amount)}</b></div>`).join('')}
+      <p><strong>Payment:</strong> ${esc(row.method||'—')} · ${php(row.amount)}<br><small>${esc(row.receipt||'—')} · ${esc(row.staff||'—')}</small></p>
+      ${row.voidReason?'<p>Void reason: '+esc(row.voidReason)+'</p>':''}
+      ${test&&access.role==='owner'&&row.status==='POSTED'?'<button class="btn warn" type="button" data-central-void="'+esc(row.id)+'">Void test transaction</button>':''}</details>`;
+  }
+  function renderRows(){
+    const target=root.querySelector('#centralRecordList');
+    if(!history.length){target.innerHTML='<div class="empty">No matching central transactions.</div>';return;}
+    if(mode!=='customers'){target.innerHTML=history.map(saleCard).join('');return;}
+    // An actual customer ID is used when available; never merge unrelated customers by matching names.
+    const groups=new Map();
+    history.forEach(row=>{const key=row.customerId||row.ticketNo||row.id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);});
+    target.innerHTML=[...groups.values()].map(rows=>{
+      const units=new Map();rows.forEach(row=>{const key=row.vehicleId||row.plate||row.id;if(!units.has(key))units.set(key,[]);units.get(key).push(row);});
+      return '<details class="panel" style="margin-bottom:10px"><summary style="cursor:pointer;min-height:44px"><b>'+esc(rows[0].customerName||'Client name unavailable')+'</b><small style="display:block">'+units.size+' unit(s) · '+rows.length+' transaction(s)</small></summary>'+[...units.values()].map(list=>'<h3>'+esc(list[0].model||'Vehicle')+' · '+esc(list[0].plate||'No plate')+'</h3>'+list.map(saleCard).join('')).join('')+'</details>';
+    }).join('');
+  }
+  async function refresh(reset){
+    const serial=++generation;
+    if(reset){offset=0;history=[];}
+    root.querySelector('#centralRecordStatus').textContent='Loading central records…';
+    try{
+      const result=await menuRequest({action:'clientHistory',...accessFields(),query:root.querySelector('#centralQuery').value.trim(),day:root.querySelector('#centralDate').value,offset},accessEndpoint);
+      if(!root.isConnected||access?.accessKey!==token||serial!==generation)return;
+      if(!Array.isArray(result.records))throw Error('Records unavailable');
+      history=history.concat(result.records);offset=result.nextOffset;renderRows();root.querySelector('#centralNext').hidden=offset==null;
+      root.querySelector('#centralRecordStatus').textContent=history.length+' transaction(s) loaded · from all synced devices';
+      if(mode==='tickets'){
+        const live=await menuRequest({action:'liveOrdersView',...accessFields()},accessEndpoint);
+        if(!root.isConnected||access?.accessKey!==token||serial!==generation)return;
+        root.querySelector('#centralOpenOrders').innerHTML='<h2>Ongoing wash orders · '+live.orders.length+'</h2>'+ (live.orders.map(o=>'<div class="line"><span><b>'+esc(o.customerName||'Client name unavailable')+'</b><small>'+esc(o.vehicle)+' · '+esc(o.plate)+'</small><small>'+esc(o.services)+' · '+esc(o.detailers||'Waiting assignment')+'</small><small>'+esc(Date.now()-Date.parse(o.lastSeenAt)>60000?'Stale – cashier offline or not refreshed':'Synced open order')+'</small></span></div>').join('')||'<p class="note">No synced open orders.</p>');
+      }
+    }catch(error){if(root.isConnected&&serial===generation)root.querySelector('#centralRecordStatus').textContent='Unable to refresh: '+error.message;}
+  }
+  root.querySelector('#centralSearch').onsubmit=e=>{e.preventDefault();void refresh(true);};
+  root.querySelector('#centralNext').onclick=()=>{if(offset!=null)void refresh(false);};
+  root.addEventListener('click',e=>{
+    const btn=e.target.closest('[data-central-void]');if(!btn||access?.role!=='owner')return;
+    const row=history.find(x=>x.id===btn.dataset.centralVoid);if(!row||!/^LEOJ\s+BAGTAS\s+TEST(?:\s+\d+)?$/i.test(row.customerName.trim())||row.status!=='POSTED')return;
+    if(!confirm('Void test transaction '+row.receipt+' for '+php(row.amount)+'? It will be excluded from sales and retained in audit history.'))return;
+    pinDialog('Approve test void',async pin=>{
+      const {voidedAt}=await menuRequest({action:'voidSale',...deviceFields(),pin,kind:row.kind,saleId:row.id,reason:'Owner-confirmed test transaction'},accessEndpoint);
+      const local=records(row.kind).find(x=>x.id===row.id);if(local){local.voidedAt=voidedAt;persist();}
+      return ()=>void refresh(true);
+    });
+  });
+  void refresh(true);
+}
+
 let managerDashboardDay=manilaDay();
 let managerDashboardLoading=false;
 function managerDashboard() {
@@ -1633,7 +1701,7 @@ function managerDashboard() {
     <div id="managerSalesMetrics" class="metrics" aria-live="polite"><div class="metric"><span>Synced sales</span><strong>—</strong></div><div class="metric"><span>Paid service orders</span><strong>—</strong></div><div class="metric"><span>F&amp;B sales</span><strong>—</strong></div></div>
     <section id="managerLiveOrders" class="panel"><h2>Open wash orders</h2><p class="note">Loading live orders…</p></section>
     <section id="managerSalesBreakdown" class="panel"><h2>Payment breakdown</h2><p class="note">Waiting for central ledger…</p></section>
-    <section class="panel"><div class="ptitle">Manage operations</div><div class="buttons"><button class="btn gold" data-aas-go="order">New Service Order</button><button class="btn" data-aas-go="billing">Billing</button><button class="btn" data-tab="finance">Sales history &amp; incentives</button><button class="btn" data-action="ownerMenu">Manage prices &amp; services</button></div><p class="note">Open orders reflect synced V2 cashier devices; offline and legacy devices may not appear.</p></section>
+    <section class="panel"><div class="ptitle">Manage operations</div><div class="buttons"><button class="btn gold" data-aas-go="order">New Service Order</button><button class="btn" data-aas-go="billing">Billing</button><button class="btn" data-tab="customers">Client & vehicle records</button><button class="btn" data-tab="finance">Sales history &amp; incentives</button><button class="btn" data-action="ownerMenu">Manage prices &amp; services</button></div><p class="note">Open orders reflect synced V2 cashier devices; offline and legacy devices may not appear.</p></section>
     <section id="managerRecentSales" class="panel"><h2>Recent posted sales</h2><p class="note">Loading…</p></section>
   </section>`;
   const date=main.querySelector('#managerSalesDate');
