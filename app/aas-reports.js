@@ -86,6 +86,14 @@
         L.push({ text: [weekly ? shortDay(x.day) : '', clock(x.time), x.customer, x.cashier, x.note].filter(Boolean).join(' - ') });
       });
     }
+    var running = r.running || [];
+    if (running.length) {
+      L.push({ rule: '-' }, { head: 'RUNNING ORDERS (UNPAID)' });
+      running.forEach(function (x) {
+        L.push({ row: [x.ticket, peso(x.balanceCents)] }, { text: [x.customer, vehicle(x)].filter(Boolean).join(' - ') });
+      });
+      L.push({ row: ['Balance (not in sales)', peso(running.reduce(function (n, x) { return n + x.balanceCents; }, 0))], bold: true });
+    }
     if (withDetails) {
       L.push({ rule: '-' }, { head: 'TRANSACTIONS' });
       var paid = r.transactions.filter(function (x) { return x.status === 'PAID'; });
@@ -125,36 +133,52 @@
   function tr(cells) { return '<tr>' + cells.map(function (c) { return typeof c === 'object' ? '<td class="' + (c.c || '') + '">' + c.h + '</td>' : '<td>' + e(c) + '</td>'; }).join('') + '</tr>'; }
   function num(v) { return { c: 'n', h: e(v) }; }
 
+  // Unpaid service orders on this device: work still running, not sales. Their balance is shown apart.
+  function runningOrders(endDay) {
+    var list = (typeof db !== 'undefined' && db && Array.isArray(db.tickets)) ? db.tickets : [];
+    return list.filter(function (t) { return t.status === 'OPEN' && (!endDay || (typeof localDate === 'function' ? localDate(t.createdAt) : t.createdAt.slice(0, 10)) <= endDay); })
+      .map(function (t) {
+        var d = t.draft || {};
+        return { time: t.createdAt, ticket: t.ticketNo, customer: d.customerName || '', vehicle: d.model || '', plate: d.plate || '',
+          services: (t.items || []).map(function (i) { return { name: i.name, qty: 1 }; }),
+          washers: ((t.work && t.work.staff) || []).map(function (p) { return p.name; }), cashier: t.cashier || '',
+          balanceCents: Math.round((Number(t.amount) || 0) * 100) };
+      })
+      .sort(function (a, b) { return a.time.localeCompare(b.time); });
+  }
+
   function a4Html(r, weekly, withDetails) {
     var t = r.totals, counts = methodCounts(r), cars = carsWashed(r);
     var logo = new URL('img/logo.png', location.href).href;
     var paid = r.transactions.filter(function (x) { return x.status === 'PAID'; });
     var odd = r.transactions.filter(function (x) { return x.status !== 'PAID'; });
+    var running = r.running || [];
+    var balance = running.reduce(function (n, x) { return n + x.balanceCents; }, 0);
     var s = '';
 
     s += '<header><img src="' + e(logo) + '" alt=""><div><div class="biz">' + BUSINESS + '</div><div class="tag">Premium Wash and Auto Detailing</div></div>' +
       '<div class="doc"><div class="title">' + title(r) + '</div><div>' + e(period(r)) + '</div></div></header>';
 
-    s += '<div class="cards">' + [['Gross sales', pesoA4(t.grossCents)], ['Less voided', (t.voidCents ? '-' : '') + pesoA4(t.voidCents)], ['Net sales', pesoA4(t.netCents)],
-      ['Paid transactions', t.count], ['Cars washed', cars]].map(function (c, i) {
+    s += '<div class="cards">' + [['Gross sales', pesoA4(t.grossCents)], ['Less voided', (t.voidCents ? '-' : '') + pesoA4(t.voidCents)], ['Net sales (paid)', pesoA4(t.netCents)],
+      ['Paid transactions', t.count], ['Cars washed', cars], ['Running balance', pesoA4(balance)]].map(function (c, i) {
       return '<div class="card' + (i === 2 ? ' main' : '') + '"><span>' + e(c[0]) + '</span><b>' + e(c[1]) + '</b></div>';
     }).join('') + '</div>';
+    s += '<p class="note">Sales count only orders paid ' + (weekly ? 'within the period' : 'on this day') + '. Unpaid service orders are running and appear under Running orders with their balance, not as sales.</p>';
 
-    s += '<h2>1. Sales summary</h2>' + table([{ t: 'Particulars' }, { t: 'Amount', n: true }], [
+    s += '<div class="three"><div><h2>Sales summary</h2>' + table([{ t: 'Particulars' }, { t: 'Amount', n: true }], [
       tr(['Auto Spa services', num(pesoA4(t.serviceCents))]),
       tr(['Lounge F&B', num(pesoA4(t.foodCents))]),
       tr(['Voided sales (' + t.voidCount + ')', num(pesoA4(t.voidCents))]),
       tr([{ h: '<b>Gross sales</b>' }, { c: 'n', h: '<b>' + pesoA4(t.grossCents) + '</b>' }]),
-      tr(['Less: voided sales', num('(' + pesoA4(t.voidCents) + ')')])
-    ], tr([{ h: 'NET SALES' }, num(pesoA4(t.netCents))]), 'half') +
-      (t.reviewCount ? '<p class="note">' + t.reviewCount + ' sale(s) totalling ' + pesoA4(t.reviewCents) + ' are held for review (failed a price or data check) and are not included above until corrected.</p>' : '');
-
-    if (weekly) {
-      s += '<h2>2. Daily breakdown</h2>' + table([{ t: 'Day' }, { t: 'Date' }, { t: 'Transactions', n: true }, { t: 'Gross', n: true }, { t: 'Voided', n: true }, { t: 'Net sales', n: true }],
-        r.days.map(function (d) { return tr([d.weekday, shortDay(d.day), num(d.count), num(pesoA4(d.grossCents)), num(pesoA4(d.voidCents)), num(pesoA4(d.netCents))]); }),
-        tr(['TOTAL', '', num(t.count), num(pesoA4(t.grossCents)), num(pesoA4(t.voidCents)), num(pesoA4(t.netCents))]));
-    }
-    var n = weekly ? 3 : 2;
+      tr(['Less: voided', num('(' + pesoA4(t.voidCents) + ')')])
+    ], tr([{ h: 'NET SALES' }, num(pesoA4(t.netCents))])) +
+      (t.reviewCount ? '<p class="note">' + t.reviewCount + ' sale(s), ' + pesoA4(t.reviewCents) + ', held for review — not included.</p>' : '') + '</div>';
+    s += '<div><h2>Payment methods</h2>' + table([{ t: 'Method' }, { t: 'Txns', n: true }, { t: 'Amount', n: true }, { t: '%', n: true }],
+      r.payments.map(function (p) { return tr([p.method, num(counts[p.method] || 0), num(pesoA4(p.cents)), num(pct(p.cents, t.netCents))]); }),
+      tr(['TOTAL', num(t.count), num(pesoA4(t.netCents)), num(t.netCents ? '100%' : '0%')])) + '</div>';
+    s += '<div><h2>Sales per cashier</h2>' + table([{ t: 'Cashier' }, { t: 'Txns', n: true }, { t: 'Voided', n: true }, { t: 'Net', n: true }],
+      r.cashiers.map(function (c) { return tr([c.cashier, num(c.count), num(c.voidCount ? '(' + pesoA4(c.voidCents) + ')' : '—'), num(pesoA4(c.netCents))]); }),
+      tr(['TOTAL', num(t.count), num('(' + pesoA4(t.voidCents) + ')'), num(pesoA4(t.netCents))])) + '</div></div>';
 
     var groups = {};
     r.services.forEach(function (x) { (groups[x.group] = groups[x.group] || []).push(x); });
@@ -163,32 +187,37 @@
       var qty = 0, amt = 0;
       svcRows.push('<tr class="grp"><td colspan="4">' + e(g) + '</td></tr>');
       groups[g].forEach(function (x) { qty += x.count; amt += x.cents; svcRows.push(tr([x.name, num(x.count), num(pesoA4(x.cents)), num(pct(x.cents, t.netCents))])); });
-      svcRows.push('<tr class="sub">' + '<td>Subtotal · ' + e(g) + '</td><td class="n">' + qty + '</td><td class="n">' + pesoA4(amt) + '</td><td class="n">' + pct(amt, t.netCents) + '</td></tr>');
+      svcRows.push('<tr class="sub"><td>Subtotal</td><td class="n">' + qty + '</td><td class="n">' + pesoA4(amt) + '</td><td class="n">' + pct(amt, t.netCents) + '</td></tr>');
     });
-    s += '<h2>' + (n++) + '. Services availed</h2>' + table([{ t: 'Service' }, { t: 'Qty', n: true }, { t: 'Amount', n: true }, { t: '% of net', n: true }], svcRows);
-
-    s += '<div class="two"><div><h2>' + (n++) + '. Payment methods</h2>' + table([{ t: 'Method' }, { t: 'Txns', n: true }, { t: 'Amount', n: true }, { t: '%', n: true }],
-      r.payments.map(function (p) { return tr([p.method, num(counts[p.method] || 0), num(pesoA4(p.cents)), num(pct(p.cents, t.netCents))]); }),
-      tr(['TOTAL', num(t.count), num(pesoA4(t.netCents)), num(t.netCents ? '100.0%' : '0.0%')])) + '</div>';
-    s += '<div><h2>' + (n++) + '. Cars per washer</h2>' + table([{ t: 'Washer / detailer' }, { t: 'Cars', n: true }],
+    s += '<div class="two"><div><h2>Services availed</h2>' + table([{ t: 'Service' }, { t: 'Qty', n: true }, { t: 'Amount', n: true }, { t: '% net', n: true }], svcRows) + '</div><div>';
+    if (weekly) {
+      s += '<h2>Daily breakdown</h2>' + table([{ t: 'Day' }, { t: 'Txns', n: true }, { t: 'Voided', n: true }, { t: 'Net', n: true }],
+        r.days.map(function (d) { return tr([d.weekday.slice(0, 3) + ' ' + shortDay(d.day).replace(/, \d{4}$/, ''), num(d.count), num(d.voidCents ? '(' + pesoA4(d.voidCents) + ')' : '—'), num(pesoA4(d.netCents))]); }),
+        tr(['TOTAL', num(t.count), num('(' + pesoA4(t.voidCents) + ')'), num(pesoA4(t.netCents))]));
+    }
+    s += '<h2>Cars per washer</h2>' + table([{ t: 'Washer / detailer' }, { t: 'Cars', n: true }],
       r.washers.map(function (w) { return tr([w.washer, num(w.cars)]); })) +
-      '<p class="note">A car washed by two washers counts for each of them.</p></div></div>';
-
-    s += '<h2>' + (n++) + '. Sales per cashier</h2>' + table([{ t: 'Cashier' }, { t: 'Txns', n: true }, { t: 'Gross', n: true }, { t: 'Voided', n: true }, { t: 'Net sales', n: true }],
-      r.cashiers.map(function (c) { return tr([c.cashier, num(c.count), num(pesoA4(c.grossCents)), num(c.voidCount ? '(' + pesoA4(c.voidCents) + ')' : pesoA4(0)), num(pesoA4(c.netCents))]); }),
-      tr(['TOTAL', num(t.count), num(pesoA4(t.grossCents)), num('(' + pesoA4(t.voidCents) + ')'), num(pesoA4(t.netCents))]));
+      '<p class="note">A car washed by two washers counts for each.</p></div></div>';
 
     if (withDetails) {
-      s += '<h2 class="brk">' + (n++) + '. Transaction register</h2>' + table(
+      s += '<h2>Paid transactions</h2>' + table(
         [{ t: '#' }, { t: weekly ? 'Date / time' : 'Time' }, { t: 'Order no.' }, { t: 'Client' }, { t: 'Vehicle · plate' }, { t: 'Services' }, { t: 'Washer(s)' }, { t: 'Payment' }, { t: 'Cashier' }, { t: 'Amount', n: true }],
         paid.map(function (x, i) {
           return tr([num(i + 1), (weekly ? shortDay(x.day).replace(/, \d{4}$/, '') + ' ' : '') + clock(x.time), { c: 'id', h: e(orderNo(x)) }, x.customer || (x.kind === 'food' ? 'Walk-in (F&B)' : '—'),
             vehicle(x) || '—', serviceList(x), x.washers.join(', ') || '—', x.method + (x.reference ? ' · ' + x.reference : ''), x.cashier, num(pesoA4(x.amountCents))]);
-        }), '<tr><td colspan="9">TOTAL · ' + paid.length + ' paid transaction(s)</td><td class="n">' + pesoA4(t.netCents) + '</td></tr>', 'reg');
+        }), '<tr><td colspan="9">TOTAL · ' + paid.length + ' paid</td><td class="n">' + pesoA4(t.netCents) + '</td></tr>', 'reg');
     }
 
-    s += '<h2>' + (n++) + '. Voided and held sales</h2>' + table([{ t: 'Status' }, { t: 'Date / time' }, { t: 'Order no.' }, { t: 'Client' }, { t: 'Cashier' }, { t: 'Reason' }, { t: 'Amount', n: true }],
-      odd.map(function (x) { return tr([x.status === 'VOID' ? 'Voided' : 'Held for review', shortDay(x.day) + ' ' + clock(x.time), { c: 'id', h: e(orderNo(x)) }, x.customer || '—', x.cashier, x.note || '—', num(pesoA4(x.amountCents))]); }), '', 'reg');
+    s += '<h2>Running orders (unpaid — balance, not sales)</h2>' + table(
+      [{ t: 'Ordered' }, { t: 'Order no.' }, { t: 'Client' }, { t: 'Vehicle · plate' }, { t: 'Services' }, { t: 'Washer(s)' }, { t: 'Cashier' }, { t: 'Balance', n: true }],
+      running.map(function (x) { return tr([shortDay(x.time.slice(0, 10)).replace(/, \d{4}$/, '') + ' ' + clock(x.time), { c: 'id', h: e(x.ticket) }, x.customer || '—', vehicle(x) || '—', serviceList(x), x.washers.join(', ') || '—', x.cashier, num(pesoA4(x.balanceCents))]); }),
+      running.length ? '<tr><td colspan="7">TOTAL BALANCE · ' + running.length + ' running</td><td class="n">' + pesoA4(balance) + '</td></tr>' : '', 'reg') +
+      '<p class="note">Open orders saved on this device.</p>';
+
+    if (odd.length) {
+      s += '<h2>Voided and held sales</h2>' + table([{ t: 'Status' }, { t: 'Date / time' }, { t: 'Order no.' }, { t: 'Client' }, { t: 'Cashier' }, { t: 'Reason' }, { t: 'Amount', n: true }],
+        odd.map(function (x) { return tr([x.status === 'VOID' ? 'Voided' : 'Held', shortDay(x.day).replace(/, \d{4}$/, '') + ' ' + clock(x.time), { c: 'id', h: e(orderNo(x)) }, x.customer || '—', x.cashier, x.note || '—', num(pesoA4(x.amountCents))]); }), '', 'reg');
+    }
 
     s += '<div class="sign">' + [['Prepared by', who() + ' (' + roleName() + ')'], ['Checked by', ''], ['Approved by', 'Owner']].map(function (p) {
       return '<div><div class="line"></div><b>' + e(p[0]) + '</b><span>' + e(p[1]) + '</span></div>';
@@ -196,37 +225,55 @@
     s += '<p class="foot">Generated ' + e(printedAt()) + ' from the AAS ONE POS central sales ledger (all devices). Amounts in Philippine pesos. Internal report — not an official receipt.</p>';
 
     var css =
-      '@page{size:A4 portrait;margin:0}' +
-      '*{box-sizing:border-box}body{margin:0;font:9pt/1.35 Arial,Helvetica,sans-serif;color:#111;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
-      '.page{width:100%;border-collapse:collapse}.page>thead td,.page>tfoot td{height:12mm;padding:0}.page>tbody>tr>td{padding:0 14mm}' +
-      'header{display:flex;align-items:center;gap:12px;border-bottom:3px solid #111;padding-bottom:8px;margin-bottom:10px}header img{width:54px;height:54px;object-fit:contain}' +
-      '.biz{font-size:15pt;font-weight:800;letter-spacing:.06em}.tag{color:#555;font-size:8.5pt}.doc{margin-left:auto;text-align:right}.title{font-size:13pt;font-weight:800;letter-spacing:.04em}' +
-      '.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:6px}.card{border:1px solid #bbb;border-radius:4px;padding:6px 8px}' +
-      '.card span{display:block;font-size:7.5pt;color:#555;text-transform:uppercase;letter-spacing:.04em}.card b{font-size:12pt}.card.main{background:#111;color:#fff;border-color:#111}.card.main span{color:#ddd}' +
-      'h2{font-size:10pt;margin:12px 0 4px;text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid #111;padding-bottom:2px;break-after:avoid}' +
-      'table{width:100%;border-collapse:collapse;break-inside:auto}table.half{width:60%}th{background:#eee;text-align:left;font-size:8pt;padding:4px 5px;border:1px solid #ccc}' +
-      'td{padding:3px 5px;border:1px solid #ddd;vertical-align:top}tr{break-inside:avoid}.n{text-align:right;white-space:nowrap}' +
+      '@page{size:A4 portrait;margin:0}html,body{margin:0;padding:0}' +
+      '*{box-sizing:border-box}body{font:8.5pt/1.3 Arial,Helvetica,sans-serif;color:#111;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
+      // One sheet: the content is scaled down (see fitOnePage) until it fits inside 210 x 297 mm.
+      '.sheet{width:210mm;padding:9mm 10mm;overflow:hidden}' +
+      'header{display:flex;align-items:center;gap:10px;border-bottom:3px solid #111;padding-bottom:6px;margin-bottom:7px}header img{width:46px;height:46px;object-fit:contain}' +
+      '.biz{font-size:14pt;font-weight:800;letter-spacing:.06em}.tag{color:#555;font-size:8pt}.doc{margin-left:auto;text-align:right}.title{font-size:12pt;font-weight:800;letter-spacing:.04em}' +
+      '.cards{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}.card{border:1px solid #bbb;border-radius:4px;padding:4px 6px}' +
+      '.card span{display:block;font-size:6.8pt;color:#555;text-transform:uppercase;letter-spacing:.03em}.card b{font-size:10.5pt}.card.main{background:#111;color:#fff;border-color:#111}.card.main span{color:#ddd}' +
+      'h2{font-size:8.5pt;margin:8px 0 3px;text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid #111;padding-bottom:1px}' +
+      'table{width:100%;border-collapse:collapse}th{background:#eee;text-align:left;font-size:7.3pt;padding:2px 4px;border:1px solid #ccc}' +
+      'td{padding:2px 4px;border:1px solid #ddd;vertical-align:top}.n{text-align:right;white-space:nowrap}' +
       'tfoot td{font-weight:800;background:#f4f4f4;border-top:2px solid #111}.grp td{font-weight:700;background:#fafafa}.sub td{font-weight:700}.none{color:#777;text-align:center}' +
-      'table.reg{font-size:7.8pt}table.reg td{padding:2px 4px}.id{word-break:break-all;max-width:28mm;font-size:7pt}' +
-      '.two{display:grid;grid-template-columns:3fr 2fr;gap:14px}.note{color:#555;font-size:8pt;margin:3px 0}' +
-      '.sign{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:34px;break-inside:avoid}.sign .line{border-bottom:1px solid #111;height:28px;margin-bottom:3px}.sign span{display:block;color:#555}' +
-      '.foot{margin-top:14px;color:#666;font-size:7.5pt;text-align:center}';
-    // The empty thead/tfoot rows repeat on every page and act as top/bottom margins, so the browser's own
-    // header and footer (URL, date) can be switched off by the zero @page margin.
+      'table.reg{font-size:7.3pt}table.reg td{padding:1px 3px}.id{word-break:break-all;max-width:26mm;font-size:6.8pt}' +
+      '.two{display:grid;grid-template-columns:3fr 2fr;gap:10px}.three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}.note{color:#555;font-size:7.2pt;margin:2px 0}' +
+      '.sign{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:22px}.sign .line{border-bottom:1px solid #111;height:22px;margin-bottom:2px}.sign span{display:block;color:#555}' +
+      '.foot{margin-top:8px;color:#666;font-size:6.8pt;text-align:center}';
     return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + e(title(r) + ' · ' + period(r)) + '</title><style>' + css + '</style></head><body>' +
-      '<table class="page"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>' + s + '</td></tr></tbody></table></body></html>';
+      '<div class="sheet">' + s + '</div></body></html>';
   }
+
+  // Scale the A4 sheet so everything prints on one page (297 mm tall).
+  function fitOnePage(doc) {
+    var sheet = doc.querySelector('.sheet');
+    if (!sheet) return 1;
+    var mm = 96 / 25.4, limit = 294 * mm;
+    function tall(z) { sheet.style.zoom = String(z); sheet.style.width = (210 / z) + 'mm'; return sheet.getBoundingClientRect().height; }
+    if (tall(1) <= limit) return 1;
+    // Narrower zoom widens the columns and shortens the page, so search for the largest zoom that fits.
+    var lo = 0.3, hi = 1;
+    for (var i = 0; i < 10; i++) { var mid = (lo + hi) / 2; if (tall(mid) <= limit) lo = mid; else hi = mid; }
+    tall(lo);
+    return lo;
+  }
+
 
   /* ---------- output ---------- */
 
-  function browserPrint(markup) {
+  function browserPrint(markup, onePage) {
     var frame = document.createElement('iframe');
     frame.setAttribute('aria-hidden', 'true');
-    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+    // Laid out at real A4 width off screen, so the one-page fit can measure it.
+    frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0;visibility:hidden';
     document.body.appendChild(frame);
     var w = frame.contentWindow;
     w.document.open(); w.document.write(markup); w.document.close();
-    var go = function () { try { w.focus(); w.print(); } finally { setTimeout(function () { frame.remove(); }, 60000); } };
+    var go = function () {
+      try { if (onePage) fitOnePage(w.document); w.focus(); w.print(); }
+      finally { setTimeout(function () { frame.remove(); }, 60000); }
+    };
     var img = w.document.images[0];
     if (img && !img.complete) { img.onload = img.onerror = function () { setTimeout(go, 50); }; setTimeout(go, 2500); }
     else setTimeout(go, 250);
@@ -241,9 +288,11 @@
   }
   function output(r, weekly, paper, withDetails) {
     if (paper === 'a4') {
-      browserPrint(a4Html(r, weekly, withDetails));
+      r.running = runningOrders(r.end);
+      browserPrint(a4Html(r, weekly, withDetails), true);
       return Promise.resolve('A4 report opened in the print dialog.');
     }
+    r.running = runningOrders(r.end);
     var doc = slip(r, weekly, withDetails);
     return bridgeReady().then(function (h) {
       if (!h) { browserPrint(slipHtml(doc)); return 'Receipt printer bridge not reachable - print dialog opened instead.'; }
@@ -317,5 +366,5 @@
   });
   new MutationObserver(addButtons).observe(document.documentElement, { childList: true, subtree: true });
   addButtons();
-  window.aasSalesReport = { open: open, slip: slip, slipHtml: slipHtml, a4Html: a4Html };
+  window.aasSalesReport = { open: open, slip: slip, slipHtml: slipHtml, a4Html: a4Html, fitOnePage: fitOnePage, runningOrders: runningOrders };
 })();
