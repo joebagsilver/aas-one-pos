@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="AestheticAutoSpaPOS">
 <link rel="stylesheet" href="aas-signin.css">
-<script src="aas-shell.js?v=27"></script>
+<script src="aas-shell.js?v=28"></script>
 <style>
 :root{--bg:#090b0d;--surface:#15171a;--surface2:#1d2024;--line:#343638;--muted:#a6a9ad;--gold:#ffd24b;--gold2:#e4aa18;--white:#f9f9fa;--green:#90dcaf;--red:#ffaaa3;--radius:16px;color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--white);margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px;border-radius:11px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{cursor:not-allowed;opacity:.45}
@@ -281,6 +281,11 @@ if(!vehicle){vehicle={id:uid(),plate,model:cart.model.trim(),type:cart.type,crea
 const ticket=currentTicket();
 const saleId=uid();
 const rec={id:saleId,queued:true,menuVersion:ticket.menuVersion,ticketId:ticket.id,ticketNo:ticket.ticketNo,cashier:actingStaff,receiptNo:makeReceiptNo('SER',saleId),createdAt:new Date().toISOString(),customerId:customer.id,vehicleId:vehicle.id,customerName:customer.name,phone:customer.phone||'',plate:vehicle.plate,model:ticket.draft.model,vehicleType:ticket.draft.type,items:items(),total:t,payment:cart.payment,tendered:cart.payment==='Cash'?tender:null,change:cart.payment==='Cash'?Number((tender-t).toFixed(2)):null,reference:cart.payment==='Cash'?'':cart.reference.trim(),notes:cart.notes.trim(),work:ticket.work ? {...ticket.work,doneAt:ticket.doneAt} : undefined};db.sales.push(rec);
+const linkedFood=window.aasPendingFood;
+if(linkedFood&&linkedFood.ticketId===ticket.id){
+  db.operations??={};db.operations.food??=[];
+  db.operations.food.push({...linkedFood,serviceSaleId:rec.id,customerId:rec.customerId,customerName:rec.customerName,plate:rec.plate,ticketNo:rec.ticketNo,createdAt:rec.createdAt});
+}
 ticket.status='PAID';ticket.paidAt=rec.createdAt;ticket.saleId=rec.id;
 trace('PAYMENT_RECORDED',ticket,rec.receiptNo);
 if(!persist()){
@@ -863,6 +868,7 @@ function pairScreen() {
 
 function currentFood() {
   return (menu?.food ?? []).flatMap(item=>{
+    if(item.active===false)return [];
     const qty = Number(foodDraft.qty[item.id]);
     if (!Number.isInteger(qty) || qty < 1 || qty > 100) return [];
     return [{id:item.id,name:item.name,price:item.price,qty,amount:Math.round(item.price*100)*qty/100}];
@@ -879,7 +885,7 @@ function renderFood() {
     foodVersion = menu?.version;
   }
   const inventory = new Map((ops?.version===menu?.version ? ops?.food ?? [] : []).map(row=>[row.id,row]));
-  const tiles = (menu?.food ?? []).map(item=>{
+  const tiles = (menu?.food ?? []).filter(item=>item.active!==false).map(item=>{
     const balance = inventory.get(item.id);
     const stock = balance?.stockCountedAt ?
       `Last synced stock: ${balance.stock}${balance.stock<=balance.lowStock?' · Low stock':''}` :
@@ -887,7 +893,8 @@ function renderFood() {
     return `<div class="panel field"><label for="qty-${item.id}">${esc(item.name)} · ${php(item.price)}</label>
       <input id="qty-${item.id}" data-food-qty="${item.id}" type="number" min="0" max="100" step="1" value="${esc(foodDraft.qty[item.id] ?? '')}" placeholder="Quantity"><small>${stock}</small></div>`;
   }).join('');
-  return head('F&B Checkout','Record café and snack sales on a separate receipt.') +
+  return head('Food & Beverage','Sell separately or add items to a customer wash order.') +
+    (access&&['owner','cfo'].includes(access.role)?'<div class="buttons"><button class="btn gold" data-action="ownerMenu">Manage food & drink items / prices</button></div>':'') +
     `<form class="stack" id="foodCheckout"><div class="services">${tiles || '<p>Connect the cashier device to load the F&B menu.</p>'}</div>
       <div class="panel field"><label for="foodPayment">Payment</label><select id="foodPayment">${METHODS.map(method=>
         `<option ${foodDraft.payment===method?'selected':''}>${method}</option>`).join('')}</select>
