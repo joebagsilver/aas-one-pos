@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL,
   actor_role TEXT, actor_name TEXT, device_id TEXT, target TEXT, result TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at);
+CREATE TABLE IF NOT EXISTS deleted_sales (
+  id INTEGER PRIMARY KEY, sale_uuid TEXT NOT NULL, kind TEXT NOT NULL, deleted_at TEXT NOT NULL,
+  deleted_by TEXT NOT NULL, reason TEXT NOT NULL, receipt_no TEXT, business_day TEXT, payment TEXT,
+  amount_cents INTEGER, event_json TEXT NOT NULL, void_json TEXT, proof_json TEXT);
 CREATE TABLE IF NOT EXISTS sheet_outbox (
   id INTEGER PRIMARY KEY, source TEXT NOT NULL, row_key TEXT NOT NULL,
   enqueued_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,

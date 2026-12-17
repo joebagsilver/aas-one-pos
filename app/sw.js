@@ -6,13 +6,14 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v31-one-page-customers';
+const CACHE = 'aas-one-pos-shell-v32-delete-test-sales';
 const SHELL = [
   './',
   './index.html',
   './aas-shell.js?v=27',
   './aas-reports.js?v=3',
   './aas-customers.js?v=1',
+  './aas-testsales.js?v=1',
   './aas-signin.css',
   './img/signin-bg.jpg',
   './img/logo.png',

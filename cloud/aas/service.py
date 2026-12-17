@@ -393,7 +393,7 @@ def sales_report(conn, start, end):
             sale = {}
         items = [i for i in sale.get("items") or [] if isinstance(i, dict)]
         washers = [p.get("name") for p in ((sale.get("work") or {}).get("staff") or []) if isinstance(p, dict) and p.get("name")]
-        transactions.append({"day": r["business_day"], "time": r["device_time"], "kind": r["kind"],
+        transactions.append({"id": r["client_uuid"], "day": r["business_day"], "time": r["device_time"], "kind": r["kind"],
                              "receipt": r["receipt_no"], "ticket": str(sale.get("ticketNo") or ""),
                              "cashier": who, "method": method, "reference": str(sale.get("reference") or ""),
                              "customer": str(sale.get("customerName") or ""), "plate": str(sale.get("plate") or ""),
@@ -442,6 +442,38 @@ def sales_report(conn, start, end):
                                                                  -x["count"], x["name"])),
             "washers": sorted(washer_cars.values(), key=lambda x: (-x["cars"], x["washer"])),
             "transactions": transactions}
+
+
+def delete_test_sale(conn, body, actor):
+    """Owner only: remove a test sale from the ledger so it no longer counts anywhere.
+    A full copy (sale, void, payment proof record) is kept in deleted_sales and the audit log."""
+    sale_id, kind, reason = body.get("saleId"), body.get("kind"), body.get("reason")
+    if (kind not in ("service", "food") or not isinstance(sale_id, str) or not ID_RE.fullmatch(sale_id)
+            or not menu_text(reason) or len(reason.strip()) < 5):
+        raise AppError("Select a sale and enter a reason of at least five characters.")
+    row = conn.execute("SELECT * FROM events WHERE client_uuid=? AND kind=?", (sale_id, kind)).fetchone()
+    if not row:
+        return {"deleted": False, "onServer": False}
+    void = conn.execute("SELECT * FROM voids WHERE sale_uuid=?", (sale_id,)).fetchone()
+    proof = conn.execute("SELECT * FROM payment_proofs WHERE sale_uuid=?", (sale_id,)).fetchone()
+    now = iso_now()
+    conn.execute("INSERT INTO deleted_sales(sale_uuid,kind,deleted_at,deleted_by,reason,receipt_no,business_day,payment,"
+                 "amount_cents,event_json,void_json,proof_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (sale_id, kind, now, actor, reason.strip(), row["receipt_no"], row["business_day"], row["payment"],
+                  row["amount_cents"], json.dumps(dict(row)), json.dumps(dict(void)) if void else None,
+                  json.dumps(dict(proof)) if proof else None))
+    keys = [sale_id] + ([void["id"]] if void else []) + ([proof["id"]] if proof else [])
+    conn.execute("DELETE FROM sheet_outbox WHERE sent_at IS NULL AND row_key IN (%s)" % ",".join("?" * len(keys)), keys)
+    conn.execute("DELETE FROM food_lines WHERE client_uuid=?", (sale_id,))
+    conn.execute("DELETE FROM voids WHERE sale_uuid=?", (sale_id,))
+    conn.execute("DELETE FROM payment_proofs WHERE sale_uuid=?", (sale_id,))
+    conn.execute("DELETE FROM events WHERE client_uuid=?", (sale_id,))
+    if proof:
+        try:
+            os.remove(proof["file_path"])
+        except OSError:
+            pass
+    return {"deleted": True, "onServer": True, "receipt": row["receipt_no"]}
 
 
 def proof_url(base_url, conn, proof_id):
@@ -568,7 +600,7 @@ def attach_payment_proof(conn, body, data_dir):
 
 OWNER_ACTIONS = ("ownerMenu", "menuEdit", "approvePrice", "pairDevice", "voidSale", "weeklyIncentives",
                  "approveWasherSplit", "issueAccess", "accountList", "revokeAccess", "changeOwnerPin",
-                 "passwordAccountList", "passwordProvision", "passwordRevoke")
+                 "passwordAccountList", "passwordProvision", "passwordRevoke", "deleteTestSale")
 
 
 def handle(conn, body, *, data_dir, base_url):
@@ -683,6 +715,10 @@ def handle(conn, body, *, data_dir, base_url):
     if action == "pairDevice":
         return {**auth.pair_device(conn, body.get("label")), "ops": ops_menu(conn),
                 "menu": public_menu(latest_menu(conn))}
+    if action == "deleteTestSale":
+        if actor["role"] != "owner":
+            raise AppError("Only the Owner can delete a test sale.")
+        return delete_test_sale(conn, body, actor["name"])
     if action == "voidSale":
         if not standalone: auth.verify_device(conn, body)
         return record_void(conn, body)
