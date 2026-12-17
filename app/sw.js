@@ -6,11 +6,11 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v33-client-names';
+const CACHE = 'aas-one-pos-shell-v34-central-client-records';
 const SHELL = [
   './',
   './index.html',
-  './aas-shell.js?v=29',
+  './aas-shell.js?v=30',
   './aas-signin.css',
   './img/signin-bg.jpg',
   './img/logo.png',
