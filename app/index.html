@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="AestheticAutoSpaPOS">
 <link rel="stylesheet" href="aas-signin.css">
-<script src="aas-shell.js?v=28"></script>
+<script src="aas-shell.js?v=29"></script>
 <style>
 :root{--bg:#090b0d;--surface:#15171a;--surface2:#1d2024;--line:#343638;--muted:#a6a9ad;--gold:#ffd24b;--gold2:#e4aa18;--white:#f9f9fa;--green:#90dcaf;--red:#ffaaa3;--radius:16px;color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--white);margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px;border-radius:11px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{cursor:not-allowed;opacity:.45}
@@ -46,6 +46,26 @@
 }
 #managerDashboard .metric strong{overflow-wrap:anywhere}
 @media(max-width:690px){#managerDashboard .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}#managerDashboard .metric:first-child{grid-column:1/-1}#managerDashboard .metric{padding:12px}#managerDashboard .metric strong{font-size:21px}}
+
+/* Phone navigation: fixed, thumb-reachable shortcuts. The existing role-filtered nav is reused. */
+#aasMobileNavToggle{display:none}
+@media(max-width:690px) and (orientation:portrait){
+  .side{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:8;height:auto;max-height:65vh;max-height:65dvh;border-right:0;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px));display:block;overflow-y:auto;background:#101114;box-shadow:0 -5px 22px #0005}
+  .side .brand,.side .sidenote{display:none}
+  .side #nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;width:100%;margin:0;overflow:visible}
+  .side #nav>button{width:100%;min-width:0;min-height:52px;padding:5px 2px;display:flex;justify-content:center;text-align:center;align-items:center;white-space:normal;line-height:1.15;font-size:11px;gap:0;border-radius:9px;touch-action:manipulation}
+  .side #nav>button .ico{display:none}
+  .side #nav>button[data-mobile-label]{font-size:0}
+  .side #nav>button[data-mobile-label]::after{content:attr(data-mobile-label);font-size:11px;font-weight:800}
+  .side #nav>button[data-tab=home]{order:1}.side #nav>button[data-tab=checkout]{order:2}.side #nav>button[data-tab=tickets]{order:3}.side #nav>button[data-tab=food]{order:4}
+  .side #nav>#aasMobileNavToggle{display:flex;order:5}
+  .side:not(.aas-mobile-expanded) #nav>button:not(#aasMobileNavToggle):not([data-tab=home]):not([data-tab=checkout]):not([data-tab=tickets]):not([data-tab=food]){display:none}
+  .side.aas-mobile-expanded #nav>button:not(#aasMobileNavToggle):not([data-tab=home]):not([data-tab=checkout]):not([data-tab=tickets]):not([data-tab=food]){order:10;grid-column:span 2;min-height:48px;font-size:14px}
+  .side.aas-mobile-expanded #nav{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .main{padding-bottom:calc(86px + env(safe-area-inset-bottom,0px))}
+  .main input,.main select,.main textarea,.modal input,.modal select,.modal textarea{font-size:16px}
+}
+
 </style>
 </head><body>
 <div class="app"><aside class="side"><div class="brand"><img id="brandLogo" alt="Official Aesthetic Auto Spa logo"><div><strong>AAS ONE POS</strong><small>AESTHETIC AUTO SPA</small></div></div><div class="nav" id="nav">
