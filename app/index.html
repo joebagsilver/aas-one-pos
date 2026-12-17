@@ -1541,6 +1541,56 @@ function manilaDay() {
   return get('year')+'-'+get('month')+'-'+get('day');
 }
 
+// V2 only: heartbeat open orders and publish terminal snapshots, independently of sales sync.
+let liveOrderSending=false;
+const liveOrderAck=new Map();
+const liveOrderSeenKey='aas_live_order_seen_v2';
+let liveOrderSeen={};
+try{liveOrderSeen=JSON.parse(localStorage.getItem(liveOrderSeenKey)||'{}')||{};}catch{}
+function rememberLiveOrder(order){
+  if(order.status==='OPEN')liveOrderSeen[order.id]=true;else delete liveOrderSeen[order.id];
+  try{localStorage.setItem(liveOrderSeenKey,JSON.stringify(liveOrderSeen));}catch{}
+}
+async function syncLiveOrders(){
+  if(liveOrderSending||!hostedPasswordPOS()||!hasPOSConnection()||!access?.passwordSession||!navigator.onLine)return;
+  const token=access.accessKey;
+  const payload=(db.tickets||[]).filter(t=>t.status==='OPEN'||liveOrderSeen[t.id]||liveOrderAck.has(t.id)||
+      (t.status==='PAID'&&((db.sales||[]).some(s=>s.id===t.saleId&&localDate(s.createdAt)===manilaDay())))||
+      (t.status==='CANCELLED'&&localDate(t.cancelledAt)===manilaDay()))
+    .map(t=>({id:t.id,status:t.status,createdAt:t.createdAt,
+      ticketNo:String(t.ticketNo||'').slice(0,100),plate:String(t.draft?.plate||'').slice(0,40),
+      vehicle:String(t.draft?.model||'').slice(0,120),
+      services:(t.items||[]).map(x=>x.name).join(' + ').slice(0,300),
+      detailers:(t.work?.staff||[]).map(x=>x.name).join(' + ').slice(0,250)}))
+    .filter(t=>t.status==='OPEN'||liveOrderAck.get(t.id)!==JSON.stringify(t));
+  if(!payload.length)return;
+  liveOrderSending=true;
+  try{
+    for(let i=0;i<payload.length;i+=30){
+      if(access?.accessKey!==token)return;
+      const batch=payload.slice(i,i+30);
+      const response=await menuRequest({action:'syncLiveOrders',...accessFields(),orders:batch},accessEndpoint);
+      (response.results||[]).forEach(r=>{if(r.accepted){const order=batch.find(t=>t.id===r.id);if(order){liveOrderAck.set(r.id,JSON.stringify(order));rememberLiveOrder(order);}}});
+    }
+  }catch(error){console.warn('Live order sync delayed:',error.message);}
+  finally{liveOrderSending=false;}
+}
+setInterval(syncLiveOrders,10000);
+window.addEventListener('online',syncLiveOrders);
+
+async function refreshLiveOrders(root,token){
+  const panel=root.querySelector('#managerLiveOrders');
+  if(!panel)return;
+  try{
+    const response=await menuRequest({action:'liveOrdersView',...accessFields()},accessEndpoint);
+    if(!root.isConnected||access?.accessKey!==token)return;
+    if(!Array.isArray(response.orders))throw Error('Live order data unavailable');
+    const rows=response.orders;
+    panel.innerHTML='<h2>Open wash orders · '+rows.length+'</h2><p class="note">Assigned orders are marked assigned / in wash, not confirmed physically washing. Updated '+esc(new Date(response.serverTime).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila'}))+'</p>'+
+      (rows.map(t=>{const stale=Date.now()-Date.parse(t.lastSeenAt)>60000;return '<div class="line"><span><b>'+esc(t.plate)+' · '+esc(t.vehicle)+'</b><small>'+esc(t.ticketNo)+' · '+esc(t.services)+' · '+esc(t.detailers||'Unassigned')+'</small><small>'+esc(stale?'STALE — cashier last seen '+humanDate(t.lastSeenAt):(t.detailers?'ASSIGNED / IN WASH':'WAITING FOR ASSIGNMENT'))+'</small></span></div>';}).join('')||'<p class="note">No synced open orders. Unsynced or legacy-device orders may not appear.</p>');
+  }catch(error){if(root.isConnected&&access?.accessKey===token)panel.innerHTML='<h2>Open wash orders</h2><p class="note">Live monitoring unavailable: '+esc(error.message)+'</p>';}
+}
+
 let managerDashboardDay=manilaDay();
 let managerDashboardLoading=false;
 function managerDashboard() {
@@ -1551,8 +1601,9 @@ function managerDashboard() {
     <div class="heading"><div><div class="eyebrow">AESTHETIC AUTO SPA</div><h1>${access.role==='owner'?'Owner':'CFO'} Dashboard</h1><p>Welcome, ${esc(access.name)}</p></div></div>
     <div class="panel formgrid"><div class="field"><label for="managerSalesDate">Sales date</label><input id="managerSalesDate" type="date" value="${esc(managerDashboardDay)}"></div><div class="field"><label>Central sales ledger</label><button class="btn gold" id="managerRefreshSales">Refresh sales</button></div><p class="note" id="managerSalesStatus" aria-live="polite">Loading posted sales…</p></div>
     <div id="managerSalesMetrics" class="metrics" aria-live="polite"><div class="metric"><span>Synced sales</span><strong>—</strong></div><div class="metric"><span>Paid service orders</span><strong>—</strong></div><div class="metric"><span>F&amp;B sales</span><strong>—</strong></div></div>
+    <section id="managerLiveOrders" class="panel"><h2>Open wash orders</h2><p class="note">Loading live orders…</p></section>
     <section id="managerSalesBreakdown" class="panel"><h2>Payment breakdown</h2><p class="note">Waiting for central ledger…</p></section>
-    <section class="panel"><div class="ptitle">Manage operations</div><div class="buttons"><button class="btn gold" data-aas-go="order">New Service Order</button><button class="btn" data-aas-go="billing">Billing</button><button class="btn" data-tab="finance">Sales history &amp; incentives</button><button class="btn" data-action="ownerMenu">Manage prices &amp; services</button></div><p class="note">Open service orders are currently tracked on the device that created them. Paid and synced sales are shown from all devices.</p></section>
+    <section class="panel"><div class="ptitle">Manage operations</div><div class="buttons"><button class="btn gold" data-aas-go="order">New Service Order</button><button class="btn" data-aas-go="billing">Billing</button><button class="btn" data-tab="finance">Sales history &amp; incentives</button><button class="btn" data-action="ownerMenu">Manage prices &amp; services</button></div><p class="note">Open orders reflect synced V2 cashier devices; offline and legacy devices may not appear.</p></section>
     <section id="managerRecentSales" class="panel"><h2>Recent posted sales</h2><p class="note">Loading…</p></section>
   </section>`;
   const date=main.querySelector('#managerSalesDate');
@@ -1567,6 +1618,7 @@ async function refreshManagerDashboard(){
   const status=root.querySelector('#managerSalesStatus');
   managerDashboardLoading=true;
   status.textContent='Updating central ledger…';
+  void refreshLiveOrders(root,token);
   try {
     const result=await menuRequest({action:'financeView',...accessFields(),day},accessEndpoint);
     if(!root.isConnected||access?.accessKey!==token||managerDashboardDay!==day)return;
