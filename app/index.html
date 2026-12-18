@@ -878,14 +878,10 @@ function renderFood() {
     foodDraft.qty = {};
     foodVersion = menu?.version;
   }
-  const inventory = new Map((ops?.version===menu?.version ? ops?.food ?? [] : []).map(row=>[row.id,row]));
-  const tiles = (menu?.food ?? []).map(item=>{
-    const balance = inventory.get(item.id);
-    const stock = balance?.stockCountedAt ?
-      `Last synced stock: ${balance.stock}${balance.stock<=balance.lowStock?' · Low stock':''}` :
-      'Set a physical count to start tracking';
+  // F&B sells without stock-in or stock counts (Owner decision 2026-12-18): no stock messages for the cashier.
+  const tiles = (menu?.food ?? []).filter(item=>item.active!==false).map(item=>{
     return `<div class="panel field"><label for="qty-${item.id}">${esc(item.name)} · ${php(item.price)}</label>
-      <input id="qty-${item.id}" data-food-qty="${item.id}" type="number" min="0" max="100" step="1" value="${esc(foodDraft.qty[item.id] ?? '')}" placeholder="Quantity"><small>${stock}</small></div>`;
+      <input id="qty-${item.id}" data-food-qty="${item.id}" type="number" inputmode="numeric" min="0" max="100" step="1" value="${esc(foodDraft.qty[item.id] ?? '')}" placeholder="Quantity"></div>`;
   }).join('');
   return head('F&B Checkout','Record café and snack sales on a separate receipt.') +
     `<form class="stack" id="foodCheckout"><div class="services">${tiles || '<p>Connect the cashier device to load the F&B menu.</p>'}</div>
