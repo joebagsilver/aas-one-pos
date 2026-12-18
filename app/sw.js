@@ -6,17 +6,18 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v34-phone-layout';
+const CACHE = 'aas-one-pos-shell-v35-install-button';
 const SHELL = [
   './',
   './index.html',
   './aas-shell.js?v=27',
+  './aas-install.js?v=1',
   './aas-reports.js?v=4',
   './aas-drawer.js?v=2',
   './aas-customers.js?v=1',
   './aas-testsales.js?v=1',
   './aas-signin.css',
-  './aas-mobile.css?v=3',
+  './aas-mobile.css?v=4',
   './img/signin-bg.jpg',
   './img/logo.png',
   './manifest.json',
