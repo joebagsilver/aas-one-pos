@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v37-fnb-no-stock';
+const CACHE = 'aas-one-pos-shell-v38-fnb-items';
 const SHELL = [
   './',
   './index.html',
@@ -15,9 +15,10 @@ const SHELL = [
   './aas-reports.js?v=4',
   './aas-drawer.js?v=2',
   './aas-customers.js?v=2',
+  './aas-fnb.js?v=2',
   './aas-testsales.js?v=1',
   './aas-signin.css',
-  './aas-mobile.css?v=4',
+  './aas-mobile.css?v=5',
   './img/signin-bg.jpg',
   './img/logo.png',
   './manifest.json',

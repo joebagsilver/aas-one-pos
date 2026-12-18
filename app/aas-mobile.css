@@ -97,3 +97,7 @@
 /* Sign-in: "Show password" as a normal small checkbox beside its label */
 #staffLogin label:has(> input[type=checkbox]) { display: flex; flex-direction: row; align-items: center; gap: 10px; cursor: pointer; }
 #staffLogin input[type=checkbox] { width: 22px; height: 22px; min-height: 0; margin: 0; padding: 0; flex: 0 0 auto; accent-color: #d4af37; }
+
+/* F&B item manager rows */
+.aas-fnb-row > label { display: block; min-width: 0; }
+.aas-fnb-row > label > input:not([type=checkbox]) { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; }
