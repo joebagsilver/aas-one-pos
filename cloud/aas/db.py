@@ -73,6 +73,9 @@ CREATE TABLE IF NOT EXISTS drawer_closings (
   cash_sales_cents INTEGER NOT NULL, expected_cents INTEGER NOT NULL, variance_cents INTEGER NOT NULL,
   payments_json TEXT NOT NULL, sales_count INTEGER NOT NULL, notes TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS drawer_closings_day ON drawer_closings(business_day);
+CREATE TABLE IF NOT EXISTS customer_hidden (
+  key TEXT PRIMARY KEY, name TEXT NOT NULL, hidden_at TEXT NOT NULL, hidden_by TEXT NOT NULL,
+  hidden_upto INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sheet_outbox (
   id INTEGER PRIMARY KEY, source TEXT NOT NULL, row_key TEXT NOT NULL,
   enqueued_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,

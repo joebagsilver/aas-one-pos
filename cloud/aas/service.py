@@ -677,6 +677,108 @@ def attach_payment_proof(conn, body, data_dir):
     return {"attached": True}
 
 
+# ---------------- Shared customer list ----------------
+# Customers were stored only on the device that rang the sale. Every synced paid service sale carries the
+# customer's name, phone, plate and vehicle, so the server rebuilds one shared list for all devices.
+# A customer is identified by normalised name + mobile digits. Hiding (Owner/CFO "Delete") removes the
+# customer and every visit already on the server; a later visit starts a fresh record.
+
+CUSTOMER_LIMIT = 5000
+
+
+def customer_key(name, phone):
+    n = " ".join(str(name or "").lower().split())
+    digits = re.sub(r"\D", "", str(phone or ""))[-10:]
+    return n + "|" + digits
+
+
+def customer_list(conn):
+    hidden = {r["key"]: r["hidden_upto"] for r in conn.execute("SELECT key, hidden_upto FROM customer_hidden")}
+    rows = conn.execute(
+        "SELECT e.rowid AS seq, e.client_uuid, e.business_day, e.device_time, e.received_at, e.receipt_no, e.amount_cents, e.payload_json "
+        "FROM events e LEFT JOIN voids v ON v.id='void-'||e.kind||'-'||e.client_uuid "
+        "WHERE e.kind='service' AND e.status='POSTED' AND v.voided_at IS NULL ORDER BY e.device_time, e.rowid").fetchall()
+    people = {}
+    for r in rows:
+        try:
+            sale = json.loads(r["payload_json"])
+        except ValueError:
+            continue
+        name = " ".join(str(sale.get("customerName") or "").split())
+        if not name:
+            continue
+        phone = str(sale.get("phone") or "").strip()
+        key = customer_key(name, phone)
+        cut = hidden.get(key)
+        if cut and r["seq"] <= cut:
+            continue
+        c = people.setdefault(key, {"key": key, "name": name, "phone": phone, "visits": 0, "totalCents": 0,
+                                    "firstDay": r["business_day"], "lastDay": r["business_day"],
+                                    "vehicles": {}, "recent": []})
+        c["name"] = name
+        if phone:
+            c["phone"] = phone
+        c["visits"] += 1
+        c["totalCents"] += r["amount_cents"] or 0
+        c["lastDay"] = r["business_day"]
+        plate = " ".join(str(sale.get("plate") or "").upper().split())
+        model = str(sale.get("model") or "")
+        if plate:
+            v = c["vehicles"].setdefault(re.sub(r"[^A-Z0-9]", "", plate), {"plate": plate, "model": model, "visits": 0})
+            v["visits"] += 1
+            if model:
+                v["model"] = model
+        items = [i for i in sale.get("items") or [] if isinstance(i, dict)]
+        c["recent"].append({"id": r["client_uuid"], "day": r["business_day"], "time": r["device_time"],
+                            "receipt": r["receipt_no"], "plate": plate, "model": model,
+                            "services": ", ".join(str(i.get("name") or "") for i in items),
+                            "amountCents": r["amount_cents"] or 0})
+    # A name seen both with and without a mobile number, with only one number, is one person.
+    by_name = {}
+    for key in people:
+        by_name.setdefault(key.split("|")[0], []).append(key)
+    for keys in by_name.values():
+        bare = [k for k in keys if k.endswith("|")]
+        with_phone = [k for k in keys if not k.endswith("|")]
+        if len(bare) == 1 and len(with_phone) == 1:
+            a, b = people.pop(bare[0]), people[with_phone[0]]
+            b["visits"] += a["visits"]
+            b["totalCents"] += a["totalCents"]
+            b["firstDay"] = min(a["firstDay"], b["firstDay"])
+            b["lastDay"] = max(a["lastDay"], b["lastDay"])
+            for k, v in a["vehicles"].items():
+                w = b["vehicles"].setdefault(k, {"plate": v["plate"], "model": v["model"], "visits": 0})
+                w["visits"] += v["visits"]
+            b["recent"] = sorted(a["recent"] + b["recent"], key=lambda x: x["time"])
+            b["merged"] = [bare[0]]
+    out = []
+    for c in people.values():
+        c["vehicles"] = sorted(c["vehicles"].values(), key=lambda v: -v["visits"])
+        c["recent"] = list(reversed(c["recent"][-10:]))
+        out.append(c)
+    out.sort(key=lambda c: c["lastDay"], reverse=True)
+    return out[:CUSTOMER_LIMIT]
+
+
+def hide_customer(conn, body, actor):
+    if actor.get("role") not in ("owner", "cfo"):
+        raise Denied("Only the Owner or CFO can delete a customer.")
+    key = body.get("key")
+    if not isinstance(key, str) or "|" not in key or not 2 <= len(key) <= 200:
+        raise AppError("Choose a customer.")
+    keys = [key] + [k for k in (body.get("merged") or []) if isinstance(k, str) and "|" in k and len(k) <= 200][:3]
+    name = str(body.get("name") or key.split("|")[0])[:120]
+    at = db.now_iso()
+    upto = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
+    for k in keys:
+        conn.execute("INSERT INTO customer_hidden(key,name,hidden_at,hidden_by,hidden_upto) VALUES(?,?,?,?,?) "
+                     "ON CONFLICT(key) DO UPDATE SET name=excluded.name, hidden_at=excluded.hidden_at, "
+                     "hidden_by=excluded.hidden_by, hidden_upto=excluded.hidden_upto",
+                     (k, name, at, actor.get("name") or actor["role"], upto))
+    db.audit(conn, "hideCustomer", "ok", role=actor["role"], name=actor.get("name"), target=name)
+    return {"hidden": keys}
+
+
 # ---------------- Dispatcher (doPost) ----------------
 
 OWNER_ACTIONS = ("ownerMenu", "menuEdit", "approvePrice", "pairDevice", "voidSale", "weeklyIncentives",
@@ -720,6 +822,12 @@ def handle(conn, body, *, data_dir, base_url):
         else:
             auth.staff_access(conn, body, ("cfo",), latest)
         return drawer_closings(conn, body.get("day"))
+    if action == "customers":
+        auth.cashier_access(conn, body, latest)
+        return {"customers": customer_list(conn)}
+    if action == "hideCustomer":
+        actor, _device = auth.cashier_access(conn, body, latest)
+        return hide_customer(conn, body, actor)
     if action == "shampooYield":
         auth.cashier_access(conn, body, latest)
         return {"releases": shampoo_yield(conn)}

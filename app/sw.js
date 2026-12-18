@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v35-install-button';
+const CACHE = 'aas-one-pos-shell-v36-shared-customers';
 const SHELL = [
   './',
   './index.html',
@@ -14,7 +14,7 @@ const SHELL = [
   './aas-install.js?v=1',
   './aas-reports.js?v=4',
   './aas-drawer.js?v=2',
-  './aas-customers.js?v=1',
+  './aas-customers.js?v=2',
   './aas-testsales.js?v=1',
   './aas-signin.css',
   './aas-mobile.css?v=4',
