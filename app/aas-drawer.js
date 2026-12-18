@@ -94,7 +94,7 @@
       '<div class="line"><span>Less cash paid out</span><b>-' + peso(c.payoutsCents) + '</b></div>' +
       '<div class="line"><span><b>Expected in drawer</b></span><b>' + peso(c.expectedCents) + '</b></div>' +
       '<div class="line"><span><b>Counted</b></span><b>' + peso(c.countedCents) + '</b></div>' +
-      '<div class="line" style="font-size:22px;padding:10px 0;color:' + (v < 0 ? '#ff9b9b' : v > 0 ? '#ffd24b' : '#9be39b') + '"><b>' + verdict(v) + '</b><b>' + peso(v) + '</b></div>' +
+      '<div class="line" style="font-size:22px;padding:10px 0;color:' + (v < 0 ? '#c62828' : v > 0 ? '#a86500' : '#2e7d32') + '"><b>' + verdict(v) + '</b><b>' + peso(v) + '</b></div>' +
       '<p class="note">GCash ' + peso(c.payments.GCash || 0) + ' · Maya ' + peso(c.payments.Maya || 0) + ' · Card ' + peso(c.payments.Card || 0) + ' — check these in the apps.</p>' +
       '<p class="note" role="status" aria-live="polite">Saved as closing #' + c.id + ' by ' + e(c.closedBy) + '.</p>' +
       '<div class="buttons"><button class="btn gold" data-aas-drawer-print="58">🖨 Print 58mm</button><button class="btn" data-aas-drawer-print="a4">🖨 Print A4</button>' +
@@ -110,15 +110,15 @@
     if (!signedIn()) { alert('Sign in to close the drawer.'); return; }
     var root = document.getElementById('dialog'), mgr = manager();
     var rows = DENOMS.map(function (d) {
-      return '<div class="line" style="gap:10px"><label for="aasDen' + d[0] + '" style="flex:1">' + e(d[1]) + '</label>' +
-        '<input id="aasDen' + d[0] + '" data-den="' + d[0] + '" type="number" inputmode="numeric" min="0" step="1" placeholder="0" style="width:90px;min-height:40px;text-align:right">' +
-        '<b data-sub="' + d[0] + '" style="width:110px;text-align:right">₱0.00</b></div>';
+      return '<div class="aas-den"><label for="aasDen' + d[0] + '">' + e(d[1]) + '</label>' +
+        '<input id="aasDen' + d[0] + '" data-den="' + d[0] + '" type="number" inputmode="numeric" min="0" step="1" placeholder="0">' +
+        '<b data-sub="' + d[0] + '">₱0.00</b></div>';
     }).join('');
     root.innerHTML = '<div class="modal-cover"><form class="modal" role="dialog" aria-modal="true" aria-label="Close drawer" style="max-width:600px;max-height:92vh;overflow:auto">' +
       '<h2>CLOSE DRAWER</h2><p class="note">Count all cash in the drawer, including the opening float.' + (mgr ? '' : ' The expected amount is shown after you save.') + '</p>' +
       '<div class="field"><label for="aasDrDay">Business day</label><input id="aasDrDay" type="date" value="' + today() + '"' + (mgr ? '' : ' readonly') + '></div>' +
       '<div class="field"><label for="aasDrFloat">Opening float (₱)</label><input id="aasDrFloat" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></div>' +
-      '<div class="stack" style="gap:4px">' + rows + '</div>' +
+      '<div style="margin:4px 0 8px">' + rows + '</div>' +
       '<div class="line" style="font-size:20px;margin-top:6px"><b>Total counted</b><b id="aasDrTotal">₱0.00</b></div>' +
       '<div class="field"><label for="aasDrOut">Cash paid out from drawer today (₱)</label><input id="aasDrOut" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></div>' +
       '<div class="field"><label for="aasDrOutNote">What was paid out</label><input id="aasDrOutNote" maxlength="200" placeholder="e.g. ice, water, supplies"></div>' +
@@ -177,7 +177,7 @@
         '<h2>Drawer closings · ' + e(longDay(day)) + '</h2>' +
         (res.closings.length ? res.closings.map(function (c, i) {
           return '<div class="line"><span>#' + c.id + ' · ' + e(when(c.closedAt)) + ' · ' + e(c.closedBy) + '<small style="display:block">Counted ' + peso(c.countedCents) + ' · expected ' + peso(c.expectedCents) + '</small></span>' +
-            '<span><b style="color:' + (c.varianceCents < 0 ? '#ff9b9b' : c.varianceCents > 0 ? '#ffd24b' : '#9be39b') + '">' + verdict(c.varianceCents) + ' ' + peso(c.varianceCents) + '</b> ' +
+            '<span><b style="color:' + (c.varianceCents < 0 ? '#c62828' : c.varianceCents > 0 ? '#a86500' : '#2e7d32') + '">' + verdict(c.varianceCents) + ' ' + peso(c.varianceCents) + '</b> ' +
             '<button class="btn" data-open="' + i + '">Open</button></span></div>';
         }).join('') : '<p class="note">No closing saved for this day.</p>') +
         '<div class="buttons"><button class="btn" data-action="close">Close</button></div></div></div>';

@@ -1,0 +1,95 @@
+/* AAS ONE POS — phone / iPhone layout. Loaded last so it wins over the POS stylesheet.
+ * 1. Notch, Dynamic Island and home bar: the page draws edge to edge (viewport-fit=cover, translucent status
+ *    bar), so every edge keeps clear of the iPhone's safe areas.
+ * 2. Phones (≤ 690px): menu wraps instead of hiding off screen, smaller dashboard tiles and headings,
+ *    dialogs fit the visible screen.
+ */
+
+/* ---------- safe areas (all sizes; zero on devices without a notch) ---------- */
+.side { padding-top: max(10px, env(safe-area-inset-top)); padding-left: max(10px, env(safe-area-inset-left)); }
+.main { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right));
+  padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
+.modal-cover { padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+  max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+.modal { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+.main:has(#staffLogin) { padding-top: max(32px, calc(env(safe-area-inset-top) + 16px)); }
+
+@media (min-width: 691px) {
+  .side { padding-top: max(18px, env(safe-area-inset-top)); }
+}
+
+/* ---------- phones ---------- */
+@media (max-width: 690px) {
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { overflow-x: hidden; }
+
+  /* Top bar: logo row, then every menu button visible (no hidden sideways scroll). */
+  .side { position: static; flex-wrap: wrap; gap: 8px; overflow: visible;
+    padding-right: max(10px, env(safe-area-inset-right)); padding-bottom: 8px; }
+  .brand img { height: 38px; width: 38px; }
+  .nav { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; overflow: visible; }
+  .nav button { min-height: 40px; padding: 6px 8px; font-size: 12px; white-space: normal; line-height: 1.15; text-align: center; justify-content: center; }
+
+  .main { padding-top: 12px; }
+  .main > .btn, #staffSignOut, #refreshPOS, #staffAccounts { min-height: 38px; padding: 6px 12px; font-size: 13px; margin: 0 4px 6px 0; }
+  h1 { font-size: 24px; line-height: 1.2; overflow-wrap: anywhere; }
+  .heading h1 { font-size: 22px; }
+  h2 { font-size: 18px; overflow-wrap: anywhere; }
+  .eyebrow { margin-top: 6px; }
+
+  /* Cashier dashboard tiles */
+  .aas-dash { grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
+  .aas-big { min-height: 112px; font-size: 22px; letter-spacing: 1px; gap: 4px; padding: 12px; border-radius: 14px; text-align: center; }
+  .aas-big .aas-big-ico { font-size: 28px; }
+  .aas-big small { font-size: 13px; }
+
+  /* Wash cards: long descriptions shortened to 3 lines so cards stay even */
+  .service small, .addon small { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+  /* Billing cards */
+  .aas-client { font-size: 21px; overflow-wrap: anywhere; }
+  .aas-car { font-size: 16px; }
+  .ticket-row { flex-wrap: wrap; gap: 8px; }
+  .ticket-row > div { min-width: 0; }
+  .ticket-panel .buttons { flex-wrap: wrap; }
+  .ticket-panel .buttons .btn { flex: 1 1 140px; }
+
+  /* Buttons rows never push past the screen edge */
+  .buttons { flex-wrap: wrap; }
+  .buttons .btn { max-width: 100%; }
+  .line { gap: 8px; }
+  .line > span, .line > div { min-width: 0; overflow-wrap: anywhere; }
+  .line > b { white-space: nowrap; }
+
+  /* Tables scroll inside their box instead of widening the page */
+  .table-scroll, .panel table { display: block; max-width: 100%; overflow-x: auto; }
+
+  /* Dialogs: full width, scroll inside, buttons stay reachable */
+  .modal { padding: 16px; border-radius: 14px; max-width: 100% !important; }
+  .modal h2 { font-size: 19px; }
+  .modal .buttons, .modal-actions { position: sticky; bottom: -16px; background: inherit; padding: 10px 0 2px; margin-bottom: -2px; }
+  .modal input, .modal select { font-size: 16px; }   /* 16px stops iPhone zooming into a field */
+  .aas-paybtns { flex-wrap: wrap; }
+  .aas-paybtns .btn { flex: 1 1 140px; min-height: 50px; font-size: 15px; }
+
+  /* Owner / CFO dashboard */
+  #managerDashboard .heading h1 { font-size: 22px; }
+  #aasSalesPrint .buttons .btn { flex: 1 1 100%; }
+}
+
+/* Inputs: 16px on every phone field so iOS Safari does not zoom in when typing */
+@media (max-width: 690px) {
+  input, select, textarea { font-size: 16px; }
+}
+
+/* ---------- dialogs (all sizes): dialogs are light, so labels and notes need dark text and room ---------- */
+.modal .field { margin: 0 0 12px; }
+.modal .field label, .modal label, .modal .note, .modal small { color: #4a4d52; }
+.modal .field label { display: block; margin-bottom: 5px; font-weight: 700; }
+.modal p { margin: 6px 0 10px; }
+.modal h2 { margin: 0 0 8px; }
+.modal .line { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid #e3e3e3; }
+.aas-den { display: grid; grid-template-columns: minmax(0, 1fr) 84px 104px; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px solid #ececec; }
+.aas-den label { margin: 0 !important; }
+.aas-den input { width: 100%; min-height: 40px; text-align: right; }
+.aas-den b { text-align: right; white-space: nowrap; }
