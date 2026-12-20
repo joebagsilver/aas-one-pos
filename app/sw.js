@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v34-central-client-records';
+const CACHE = 'aas-one-pos-shell-v35-vehicle-catalog';
 const SHELL = [
   './',
   './index.html',
