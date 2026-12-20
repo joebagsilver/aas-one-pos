@@ -117,7 +117,10 @@ def test_food_stock_void_finance(env):
     ops = env.call(action="opsMenu", **env.device, **env.cashier)["ops"]
     assert {x["id"]: x["stock"] for x in ops["food"]}["coffee"] == 48
     day = env.call(action="financeView", ownerPin=PIN, day="2026-12-12")["sales"]
-    assert day == [{"kind": "food", "receipt": "FNB-1", "method": "GCash", "amount": 171, "staff": "Ana", "proof": ""}]
+    # Client fields were added to finance rows by "Show client names in owner monitoring";
+    # an F&B sale carries none of them. Amount, method, receipt and staff are unchanged.
+    assert day == [{"kind": "food", "receipt": "FNB-1", "method": "GCash", "amount": 171, "staff": "Ana",
+                    "customerName": "", "plate": "", "ticketNo": "", "proof": ""}]
     # proof upload, then void
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 100).decode()
     assert env.call(action="attachPaymentProof", **env.device, **env.cashier, kind="food", saleId=f["id"],
