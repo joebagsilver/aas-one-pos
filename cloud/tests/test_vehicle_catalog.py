@@ -35,3 +35,14 @@ def test_owner_requested_classifications():
     for kind, models in requested.items():
         for model in models:
             assert service.VEHICLE_CLASSES[service.vehicle_model_key(model)] == kind, model
+
+def test_catalog_expansion_20261220():
+    root = Path(__file__).resolve().parents[2]
+    added = json.loads((Path(__file__).with_name('catalog_expansion_20261220.json')).read_text())
+    canonical = json.loads((root/'cloud/aas/vehicle_catalog.json').read_text())
+    assert len(added) == 171 and len(canonical) == 221 + 171
+    for model, kind in added.items():
+        assert canonical[model] == kind, model
+        assert service.VEHICLE_CLASSES[service.vehicle_model_key(model)] == kind, model
+    html = (root/'app/index.html').read_text()
+    assert "'Mercedes-Benz','Lynk & Co']" in html   # brand of "Lynk & Co 03" is "Lynk & Co", not "Lynk"
