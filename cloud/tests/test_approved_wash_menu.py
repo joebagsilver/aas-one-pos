@@ -16,6 +16,8 @@ def test_official_wash_menu():
     assert rows["signature"]["desc"].startswith("FIRST: Pre-wash immediately upon vehicle arrival.")
     assert rows["motorcycle_wash"]["prices"]["motorcycle"]==150
     assert rows["motorcycle_tire_black"]["prices"]["motorcycle"]==50
+    assert rows["motorcycle_wash"]["includes"]==["motorcycle_tire_black"]
+    assert rows["motorcycle_wax"]["prices"]["motorcycle"]==50 and "motorcycle_wax" not in rows["motorcycle_wash"]["includes"]
     assert rows["underwash"]["prices"]["mpv"] is None
     assert rows["enginewash"]["prices"]["mpv"] is None
     for cls,amt in zip(menu_update.CLASSES, expected["daily"]):

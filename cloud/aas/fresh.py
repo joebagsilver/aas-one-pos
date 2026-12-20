@@ -34,6 +34,9 @@ def starter_menu(web_dir):
         menu["services"].append({"id":sid,"name":name,"category":category,"active":True,"starts":False,
             "min":None,"max":None,"sort":i,"includes":[],
             "prices":{k:price if k=="motorcycle" else None for k in menu["vehicleClasses"]}})
+    # Motorcycle Wash ₱150 already includes tire black; wax stays a ₱50 add-on.
+    wash=next(s for s in menu["services"] if s["id"]=="motorcycle_wash")
+    wash["includes"]=["motorcycle_tire_black"]
     return validate_menu(menu_update.approved_menu(menu))
 
 def is_active(conn):
