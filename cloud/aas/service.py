@@ -346,6 +346,220 @@ def weekly_incentives(conn, saturday):
     return {"start": start, "saturday": saturday, "details": details}
 
 
+REPORT_MAX_DAYS = 31
+
+
+def report_day(value, label):
+    try:
+        if isinstance(value, str) and DAY_RE.fullmatch(value):
+            return datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        pass
+    raise AppError("Choose a valid " + label + " date.")
+
+
+def sales_report(conn, start, end):
+    """Daily / weekly sales report for printing. Amounts in centavos.
+
+    Gross = every posted Auto Spa and F&B sale in the range (including ones voided later).
+    Voided = posted sales that were voided. Net = Gross - Voided.
+    Sales held for review (price or data checks failed) are listed apart and are not in the totals."""
+    first, last = report_day(start, "start"), report_day(end, "end")
+    if last < first:
+        raise AppError("The end date is before the start date.")
+    if (last - first).days >= REPORT_MAX_DAYS:
+        raise AppError("Choose a range of up to " + str(REPORT_MAX_DAYS) + " days.")
+    rows = conn.execute(
+        "SELECT e.*, v.voided_at, v.reason void_reason FROM events e "
+        "LEFT JOIN voids v ON v.id='void-'||e.kind||'-'||e.client_uuid "
+        "WHERE e.kind IN ('service','food') AND e.business_day BETWEEN ? AND ? "
+        "AND (e.status='POSTED' OR e.status LIKE 'REVIEW:%') ORDER BY e.device_time, e.rowid",
+        (start, end)).fetchall()
+    days = {}
+    d = first
+    while d <= last:
+        key = d.strftime("%Y-%m-%d")
+        days[key] = {"day": key, "weekday": d.strftime("%A"), "grossCents": 0, "voidCents": 0,
+                     "netCents": 0, "count": 0, "voidCount": 0}
+        d += timedelta(days=1)
+    total = {"grossCents": 0, "voidCents": 0, "netCents": 0, "count": 0, "voidCount": 0,
+             "reviewCents": 0, "reviewCount": 0, "serviceCents": 0, "foodCents": 0}
+    payments, cashiers, transactions, services, washer_cars = {}, {}, [], {}, {}
+    for r in rows:
+        cents = r["amount_cents"] or 0
+        method = r["payment"] or "Other"
+        who = r["staff"] or "Unknown"
+        state = "REVIEW" if r["status"] != "POSTED" else ("VOID" if r["voided_at"] else "PAID")
+        try:
+            sale = json.loads(r["payload_json"])
+        except ValueError:
+            sale = {}
+        items = [i for i in sale.get("items") or [] if isinstance(i, dict)]
+        washers = [p.get("name") for p in ((sale.get("work") or {}).get("staff") or []) if isinstance(p, dict) and p.get("name")]
+        transactions.append({"id": r["client_uuid"], "day": r["business_day"], "time": r["device_time"], "kind": r["kind"],
+                             "receipt": r["receipt_no"], "ticket": str(sale.get("ticketNo") or ""),
+                             "cashier": who, "method": method, "reference": str(sale.get("reference") or ""),
+                             "customer": str(sale.get("customerName") or ""), "plate": str(sale.get("plate") or ""),
+                             "vehicle": str(sale.get("model") or ""), "washers": washers,
+                             "services": [{"name": str(i.get("name") or ""), "kind": str(i.get("kind") or ""),
+                                           "qty": i.get("qty") if isinstance(i.get("qty"), int) else 1,
+                                           "amountCents": js_round(i["amount"] * 100) if money(i.get("amount")) else 0}
+                                          for i in items],
+                             "amountCents": cents, "status": state,
+                             "note": (r["void_reason"] if state == "VOID" else r["status"][8:] if state == "REVIEW" else "")})
+        if state == "PAID":
+            for i in transactions[-1]["services"]:
+                key = (r["kind"], i["name"])
+                row = services.setdefault(key, {"name": i["name"], "group": "F&B" if r["kind"] == "food" else (
+                    "Main wash" if i["kind"].lower() in ("main wash", "wash") else "Add-on / other"),
+                    "count": 0, "cents": 0})
+                row["count"] += i["qty"]
+                row["cents"] += i["amountCents"]
+            for w in washers:
+                row = washer_cars.setdefault(w, {"washer": w, "cars": 0})
+                row["cars"] += 1
+        if state == "REVIEW":
+            total["reviewCents"] += cents
+            total["reviewCount"] += 1
+            continue
+        day = days[r["business_day"]]
+        c = cashiers.setdefault(who, {"cashier": who, "grossCents": 0, "voidCents": 0, "netCents": 0,
+                                      "count": 0, "voidCount": 0})
+        for bucket in (day, c, total):
+            bucket["grossCents"] += cents
+            if state == "VOID":
+                bucket["voidCents"] += cents
+                bucket["voidCount"] += 1
+            else:
+                bucket["netCents"] += cents
+                bucket["count"] += 1
+        if state == "PAID":
+            payments[method] = payments.get(method, 0) + cents
+            total["serviceCents" if r["kind"] == "service" else "foodCents"] += cents
+    order = ["Cash", "GCash", "Maya", "Card"]
+    return {"start": start, "end": end, "totals": total, "days": list(days.values()),
+            "payments": [{"method": m, "cents": payments.get(m, 0)} for m in order]
+            + [{"method": m, "cents": v} for m, v in sorted(payments.items()) if m not in order],
+            "cashiers": sorted(cashiers.values(), key=lambda x: -x["grossCents"]),
+            "services": sorted(services.values(), key=lambda x: (["Main wash", "Add-on / other", "F&B"].index(x["group"]),
+                                                                 -x["count"], x["name"])),
+            "washers": sorted(washer_cars.values(), key=lambda x: (-x["cars"], x["washer"])),
+            "transactions": transactions}
+
+
+def delete_test_sale(conn, body, actor):
+    """Owner only: remove a test sale from the ledger so it no longer counts anywhere.
+    A full copy (sale, void, payment proof record) is kept in deleted_sales and the audit log."""
+    sale_id, kind, reason = body.get("saleId"), body.get("kind"), body.get("reason")
+    if (kind not in ("service", "food") or not isinstance(sale_id, str) or not ID_RE.fullmatch(sale_id)
+            or not menu_text(reason) or len(reason.strip()) < 5):
+        raise AppError("Select a sale and enter a reason of at least five characters.")
+    row = conn.execute("SELECT * FROM events WHERE client_uuid=? AND kind=?", (sale_id, kind)).fetchone()
+    if not row:
+        return {"deleted": False, "onServer": False}
+    void = conn.execute("SELECT * FROM voids WHERE sale_uuid=?", (sale_id,)).fetchone()
+    proof = conn.execute("SELECT * FROM payment_proofs WHERE sale_uuid=?", (sale_id,)).fetchone()
+    now = iso_now()
+    conn.execute("INSERT INTO deleted_sales(sale_uuid,kind,deleted_at,deleted_by,reason,receipt_no,business_day,payment,"
+                 "amount_cents,event_json,void_json,proof_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (sale_id, kind, now, actor, reason.strip(), row["receipt_no"], row["business_day"], row["payment"],
+                  row["amount_cents"], json.dumps(dict(row)), json.dumps(dict(void)) if void else None,
+                  json.dumps(dict(proof)) if proof else None))
+    keys = [sale_id] + ([void["id"]] if void else []) + ([proof["id"]] if proof else [])
+    conn.execute("DELETE FROM sheet_outbox WHERE sent_at IS NULL AND row_key IN (%s)" % ",".join("?" * len(keys)), keys)
+    conn.execute("DELETE FROM food_lines WHERE client_uuid=?", (sale_id,))
+    conn.execute("DELETE FROM voids WHERE sale_uuid=?", (sale_id,))
+    conn.execute("DELETE FROM payment_proofs WHERE sale_uuid=?", (sale_id,))
+    conn.execute("DELETE FROM events WHERE client_uuid=?", (sale_id,))
+    if proof:
+        try:
+            os.remove(proof["file_path"])
+        except OSError:
+            pass
+    return {"deleted": True, "onServer": True, "receipt": row["receipt_no"]}
+
+
+# Bills and coins counted at closing, in centavos.
+DENOMINATIONS = (100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 100, 25)
+
+
+def cents_field(value, label, limit=100000000):
+    if value in (None, ""):
+        return 0
+    if not money(value) or value < 0 or value * 100 > limit:
+        raise AppError("Enter a valid amount for " + label + ".")
+    return js_round(value * 100)
+
+
+def drawer_day_cash(conn, day):
+    rows = conn.execute(
+        "SELECT payment, amount_cents FROM events e WHERE e.kind IN ('service','food') AND e.status='POSTED' "
+        "AND e.business_day=? AND NOT EXISTS (SELECT 1 FROM voids v WHERE v.id='void-'||e.kind||'-'||e.client_uuid)",
+        (day,)).fetchall()
+    payments = {}
+    for r in rows:
+        payments[r["payment"] or "Other"] = payments.get(r["payment"] or "Other", 0) + (r["amount_cents"] or 0)
+    return payments, len(rows)
+
+
+def closing_view(row):
+    return {"id": row["id"], "day": row["business_day"], "closedAt": row["closed_at"], "closedBy": row["closed_by"],
+            "role": row["closed_role"], "openingFloatCents": row["opening_float_cents"],
+            "denominations": json.loads(row["denominations_json"]), "countedCents": row["counted_cents"],
+            "payoutsCents": row["payouts_cents"], "payoutsNote": row["payouts_note"],
+            "cashSalesCents": row["cash_sales_cents"], "expectedCents": row["expected_cents"],
+            "varianceCents": row["variance_cents"], "payments": json.loads(row["payments_json"]),
+            "salesCount": row["sales_count"], "notes": row["notes"]}
+
+
+def close_drawer(conn, body, actor, device):
+    """End-of-day drawer closing. Expected cash in drawer = opening float + cash sales (central ledger, voids
+    excluded) - cash paid out. Variance = counted - expected (negative = short)."""
+    day = body.get("day")
+    if not isinstance(day, str) or not DAY_RE.fullmatch(day):
+        raise AppError("Choose the business day to close.")
+    counts = body.get("denominations")
+    if not isinstance(counts, dict):
+        raise AppError("Enter the bill and coin count.")
+    clean, counted = {}, 0
+    for d in DENOMINATIONS:
+        n = counts.get(str(d), 0)
+        if n in (None, ""):
+            n = 0
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0 or n > 100000:
+            raise AppError("Bill and coin counts must be whole numbers.")
+        if n:
+            clean[str(d)] = n
+            counted += d * n
+    opening = cents_field(body.get("openingFloat"), "opening float")
+    payouts = cents_field(body.get("payouts"), "cash paid out")
+    note, notes = body.get("payoutsNote") or "", body.get("notes") or ""
+    if not isinstance(note, str) or not isinstance(notes, str) or len(note) > 200 or len(notes) > 500:
+        raise AppError("Notes are too long.")
+    if payouts and len(note.strip()) < 3:
+        raise AppError("Say what the cash paid out was for.")
+    payments, count = drawer_day_cash(conn, day)
+    cash_sales = payments.get("Cash", 0)
+    expected = opening + cash_sales - payouts
+    variance = counted - expected
+    cur = conn.execute(
+        "INSERT INTO drawer_closings(business_day,closed_at,closed_by,closed_role,device_id,opening_float_cents,"
+        "denominations_json,counted_cents,payouts_cents,payouts_note,cash_sales_cents,expected_cents,variance_cents,"
+        "payments_json,sales_count,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (day, iso_now(), actor["name"], actor["role"], device, opening, json.dumps(clean), counted, payouts,
+         note.strip(), cash_sales, expected, variance, json.dumps(payments), count, notes.strip()))
+    db.audit(conn, "closeDrawer", "ok", role=actor["role"], name=actor["name"], device=device,
+             target=day + " variance " + str(variance))
+    return {"closing": closing_view(conn.execute("SELECT * FROM drawer_closings WHERE id=?", (cur.lastrowid,)).fetchone())}
+
+
+def drawer_closings(conn, day):
+    if not isinstance(day, str) or not DAY_RE.fullmatch(day):
+        raise AppError("Choose a day.")
+    rows = conn.execute("SELECT * FROM drawer_closings WHERE business_day=? ORDER BY id", (day,)).fetchall()
+    return {"closings": [closing_view(r) for r in rows]}
+
+
 def proof_url(base_url, conn, proof_id):
     key = db.get_setting(conn, "approval_key") or ""
     sig = base64.urlsafe_b64encode(hmac.new(key.encode(), ("proof:" + proof_id).encode(),
@@ -649,11 +863,113 @@ def live_orders_view(conn):
     return {"orders":orders,"serverTime":iso_now()}
 
 
+# ---------------- Shared customer list ----------------
+# Customers were stored only on the device that rang the sale. Every synced paid service sale carries the
+# customer's name, phone, plate and vehicle, so the server rebuilds one shared list for all devices.
+# A customer is identified by normalised name + mobile digits. Hiding (Owner/CFO "Delete") removes the
+# customer and every visit already on the server; a later visit starts a fresh record.
+
+CUSTOMER_LIMIT = 5000
+
+
+def customer_key(name, phone):
+    n = " ".join(str(name or "").lower().split())
+    digits = re.sub(r"\D", "", str(phone or ""))[-10:]
+    return n + "|" + digits
+
+
+def customer_list(conn):
+    hidden = {r["key"]: r["hidden_upto"] for r in conn.execute("SELECT key, hidden_upto FROM customer_hidden")}
+    rows = conn.execute(
+        "SELECT e.rowid AS seq, e.client_uuid, e.business_day, e.device_time, e.received_at, e.receipt_no, e.amount_cents, e.payload_json "
+        "FROM events e LEFT JOIN voids v ON v.id='void-'||e.kind||'-'||e.client_uuid "
+        "WHERE e.kind='service' AND e.status='POSTED' AND v.voided_at IS NULL ORDER BY e.device_time, e.rowid").fetchall()
+    people = {}
+    for r in rows:
+        try:
+            sale = json.loads(r["payload_json"])
+        except ValueError:
+            continue
+        name = " ".join(str(sale.get("customerName") or "").split())
+        if not name:
+            continue
+        phone = str(sale.get("phone") or "").strip()
+        key = customer_key(name, phone)
+        cut = hidden.get(key)
+        if cut and r["seq"] <= cut:
+            continue
+        c = people.setdefault(key, {"key": key, "name": name, "phone": phone, "visits": 0, "totalCents": 0,
+                                    "firstDay": r["business_day"], "lastDay": r["business_day"],
+                                    "vehicles": {}, "recent": []})
+        c["name"] = name
+        if phone:
+            c["phone"] = phone
+        c["visits"] += 1
+        c["totalCents"] += r["amount_cents"] or 0
+        c["lastDay"] = r["business_day"]
+        plate = " ".join(str(sale.get("plate") or "").upper().split())
+        model = str(sale.get("model") or "")
+        if plate:
+            v = c["vehicles"].setdefault(re.sub(r"[^A-Z0-9]", "", plate), {"plate": plate, "model": model, "visits": 0})
+            v["visits"] += 1
+            if model:
+                v["model"] = model
+        items = [i for i in sale.get("items") or [] if isinstance(i, dict)]
+        c["recent"].append({"id": r["client_uuid"], "day": r["business_day"], "time": r["device_time"],
+                            "receipt": r["receipt_no"], "plate": plate, "model": model,
+                            "services": ", ".join(str(i.get("name") or "") for i in items),
+                            "amountCents": r["amount_cents"] or 0})
+    # A name seen both with and without a mobile number, with only one number, is one person.
+    by_name = {}
+    for key in people:
+        by_name.setdefault(key.split("|")[0], []).append(key)
+    for keys in by_name.values():
+        bare = [k for k in keys if k.endswith("|")]
+        with_phone = [k for k in keys if not k.endswith("|")]
+        if len(bare) == 1 and len(with_phone) == 1:
+            a, b = people.pop(bare[0]), people[with_phone[0]]
+            b["visits"] += a["visits"]
+            b["totalCents"] += a["totalCents"]
+            b["firstDay"] = min(a["firstDay"], b["firstDay"])
+            b["lastDay"] = max(a["lastDay"], b["lastDay"])
+            for k, v in a["vehicles"].items():
+                w = b["vehicles"].setdefault(k, {"plate": v["plate"], "model": v["model"], "visits": 0})
+                w["visits"] += v["visits"]
+            b["recent"] = sorted(a["recent"] + b["recent"], key=lambda x: x["time"])
+            b["merged"] = [bare[0]]
+    out = []
+    for c in people.values():
+        c["vehicles"] = sorted(c["vehicles"].values(), key=lambda v: -v["visits"])
+        c["recent"] = list(reversed(c["recent"][-10:]))
+        out.append(c)
+    out.sort(key=lambda c: c["lastDay"], reverse=True)
+    return out[:CUSTOMER_LIMIT]
+
+
+def hide_customer(conn, body, actor):
+    if actor.get("role") not in ("owner", "cfo"):
+        raise Denied("Only the Owner or CFO can delete a customer.")
+    key = body.get("key")
+    if not isinstance(key, str) or "|" not in key or not 2 <= len(key) <= 200:
+        raise AppError("Choose a customer.")
+    keys = [key] + [k for k in (body.get("merged") or []) if isinstance(k, str) and "|" in k and len(k) <= 200][:3]
+    name = str(body.get("name") or key.split("|")[0])[:120]
+    at = db.now_iso()
+    upto = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
+    for k in keys:
+        conn.execute("INSERT INTO customer_hidden(key,name,hidden_at,hidden_by,hidden_upto) VALUES(?,?,?,?,?) "
+                     "ON CONFLICT(key) DO UPDATE SET name=excluded.name, hidden_at=excluded.hidden_at, "
+                     "hidden_by=excluded.hidden_by, hidden_upto=excluded.hidden_upto",
+                     (k, name, at, actor.get("name") or actor["role"], upto))
+    db.audit(conn, "hideCustomer", "ok", role=actor["role"], name=actor.get("name"), target=name)
+    return {"hidden": keys}
+
+
 # ---------------- Dispatcher (doPost) ----------------
 
 OWNER_ACTIONS = ("ownerMenu", "menuEdit", "approvePrice", "pairDevice", "voidSale", "weeklyIncentives",
                  "approveWasherSplit", "issueAccess", "accountList", "revokeAccess", "changeOwnerPin",
-                 "passwordAccountList", "passwordProvision", "passwordRevoke")
+                 "passwordAccountList", "passwordProvision", "passwordRevoke", "deleteTestSale")
 
 
 def handle(conn, body, *, data_dir, base_url):
@@ -681,15 +997,32 @@ def handle(conn, body, *, data_dir, base_url):
             auth.verify_device(conn, body)
         db.audit(conn, action, "ok", role=account["role"], name=account["name"], device=body.get("deviceId"))
         return {"account": account}
-    if action in ("financeView", "financeIncentives", "salesSummary"):
+    if action in ("financeView", "financeIncentives", "salesSummary", "salesReport"):
         if body.get("ownerPin"):
             auth.verify_pin(conn, body["ownerPin"])
         else:
             auth.staff_access(conn, body, ("cfo",), latest)
         if action == "salesSummary":
             return sales_summary(conn, body)
+        if action == "salesReport":
+            return {"report": sales_report(conn, body.get("start"), body.get("end"))}
         return (finance_view(conn, body.get("day"), base_url) if action == "financeView"
                 else weekly_incentives(conn, body.get("saturday")))
+    if action == "closeDrawer":
+        actor, device = auth.cashier_access(conn, body, latest)
+        return close_drawer(conn, body, actor, device)
+    if action == "drawerClosings":
+        if body.get("ownerPin"):
+            auth.verify_pin(conn, body["ownerPin"])
+        else:
+            auth.staff_access(conn, body, ("cfo",), latest)
+        return drawer_closings(conn, body.get("day"))
+    if action == "customers":
+        auth.cashier_access(conn, body, latest)
+        return {"customers": customer_list(conn)}
+    if action == "hideCustomer":
+        actor, _device = auth.cashier_access(conn, body, latest)
+        return hide_customer(conn, body, actor)
     if action == "shampooYield":
         auth.cashier_access(conn, body, latest)
         return {"releases": shampoo_yield(conn)}
@@ -775,6 +1108,10 @@ def handle(conn, body, *, data_dir, base_url):
     if action == "pairDevice":
         return {**auth.pair_device(conn, body.get("label")), "ops": ops_menu(conn),
                 "menu": public_menu(latest_menu(conn))}
+    if action == "deleteTestSale":
+        if actor["role"] != "owner":
+            raise AppError("Only the Owner can delete a test sale.")
+        return delete_test_sale(conn, body, actor["name"])
     if action == "voidSale":
         if not standalone: auth.verify_device(conn, body)
         return record_void(conn, body)

@@ -6,12 +6,19 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v38-release-final';
+const CACHE = 'aas-one-pos-shell-v39-release-reconciled';
 const SHELL = [
   './',
   './index.html',
   './aas-shell.js?v=30',
+  './aas-install.js?v=1',
+  './aas-reports.js?v=4',
+  './aas-drawer.js?v=2',
+  './aas-customers.js?v=2',
+  './aas-fnb.js?v=2',
+  './aas-testsales.js?v=1',
   './aas-signin.css',
+  './aas-mobile.css?v=5',
   './img/signin-bg.jpg',
   './img/logo.png',
   './manifest.json',

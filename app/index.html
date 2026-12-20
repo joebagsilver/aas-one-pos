@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="AestheticAutoSpaPOS">
 <link rel="stylesheet" href="aas-signin.css">
-<script src="aas-shell.js?v=30"></script>
+<script src="aas-shell.js?v=30"></script><script src="aas-install.js?v=1"></script>
 <style>
 :root{--bg:#090b0d;--surface:#15171a;--surface2:#1d2024;--line:#343638;--muted:#a6a9ad;--gold:#ffd24b;--gold2:#e4aa18;--white:#f9f9fa;--green:#90dcaf;--red:#ffaaa3;--radius:16px;color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--white);margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px;border-radius:11px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{cursor:not-allowed;opacity:.45}
@@ -69,7 +69,7 @@
 }
 
 </style>
-</head><body>
+<link rel="stylesheet" href="aas-mobile.css?v=5"></head><body>
 <div class="app"><aside class="side"><div class="brand"><img id="brandLogo" alt="Official Aesthetic Auto Spa logo"><div><strong>AAS ONE POS</strong><small>AESTHETIC AUTO SPA</small></div></div><div class="nav" id="nav">
 <button data-tab="checkout" class="active"><span class="ico">✦</span>New Checkout</button>
 <button data-tab="customers"><span class="ico">♙</span>Customers</button>
@@ -906,14 +906,10 @@ function renderFood() {
     foodDraft.qty = {};
     foodVersion = menu?.version;
   }
-  const inventory = new Map((ops?.version===menu?.version ? ops?.food ?? [] : []).map(row=>[row.id,row]));
+  // F&B sells without stock-in or stock counts (Owner decision 2026-12-18): no stock messages for the cashier.
   const tiles = (menu?.food ?? []).filter(item=>item.active!==false).map(item=>{
-    const balance = inventory.get(item.id);
-    const stock = balance?.stockCountedAt ?
-      `Last synced stock: ${balance.stock}${balance.stock<=balance.lowStock?' · Low stock':''}` :
-      'Set a physical count to start tracking';
     return `<div class="panel field"><label for="qty-${item.id}">${esc(item.name)} · ${php(item.price)}</label>
-      <input id="qty-${item.id}" data-food-qty="${item.id}" type="number" min="0" max="100" step="1" value="${esc(foodDraft.qty[item.id] ?? '')}" placeholder="Quantity"><small>${stock}</small></div>`;
+      <input id="qty-${item.id}" data-food-qty="${item.id}" type="number" inputmode="numeric" min="0" max="100" step="1" value="${esc(foodDraft.qty[item.id] ?? '')}" placeholder="Quantity"></div>`;
   }).join('');
   return head('Food & Beverage','Sell separately or add items to a customer wash order.') +
     (access&&['owner','cfo'].includes(access.role)?'<div class="buttons"><button class="btn gold" data-action="ownerMenu">Manage food & drink items / prices</button></div>':'') +
@@ -1986,4 +1982,4 @@ document.getElementById('staffAccounts').onclick=()=>{if (access?.role==='owner'
 
 restoreCashierSession();   // 1.0.10: paired cashier opens straight into the POS
 startPOS();
-</script></body></html>
+</script><script src="aas-reports.js?v=4"></script><script src="aas-drawer.js?v=2"></script><script src="aas-customers.js?v=2"></script><script src="aas-fnb.js?v=2"></script><script src="aas-testsales.js?v=1"></script></body></html>
