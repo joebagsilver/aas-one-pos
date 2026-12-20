@@ -16,6 +16,8 @@ def test_official_wash_menu():
     assert rows["signature"]["desc"].startswith("FIRST: Pre-wash immediately upon vehicle arrival.")
     assert rows["motorcycle_wash"]["prices"]["motorcycle"]==150
     assert rows["motorcycle_tire_black"]["prices"]["motorcycle"]==50
+    assert rows["motorcycle_wash"]["includes"]==["motorcycle_tire_black"]
+    assert rows["motorcycle_wax"]["prices"]["motorcycle"]==50 and "motorcycle_wax" not in rows["motorcycle_wash"]["includes"]
     assert rows["underwash"]["prices"]["mpv"] is None
     assert rows["enginewash"]["prices"]["mpv"] is None
     for cls,amt in zip(menu_update.CLASSES, expected["daily"]):
@@ -50,3 +52,15 @@ def test_versioned_menu_update_preserves_existing_data(tmp_path):
     assert c.execute("SELECT count(*) FROM events").fetchone()[0]==0
     service._menus.clear()
     c.close()
+
+def test_motorcycle_billing_tire_black_included():
+    menu=fresh.starter_menu(Path(__file__).resolve().parents[2]/"app")
+    rows={r["id"]:r for r in menu["services"]}
+    line=lambda sid,kind,amount:{"id":sid,"kind":kind,"name":rows[sid]["name"],"amount":amount}
+    wash=line("motorcycle_wash","Main Wash",150)
+    assert valid_order(menu,"motorcycle",[wash],"moto-1")["total"]==150
+    assert valid_order(menu,"motorcycle",[wash,line("motorcycle_wax","Add-on",50)],"moto-2")["total"]==200
+    # Tire black is part of the ₱150 wash: charging it again is refused.
+    assert not valid_order(menu,"motorcycle",[wash,line("motorcycle_tire_black","Add-on",50)],"moto-3")["ok"]
+    assert not valid_order(menu,"motorcycle",[wash,line("motorcycle_wax","Add-on",50),
+                                             line("motorcycle_tire_black","Add-on",50)],"moto-4")["ok"]

@@ -20,3 +20,29 @@ def test_new_model_and_unlisted_guard(env):
     for model in ('Nissan Terra','Honda Click 125','Toyota Hiace','Toyota Innova','Unlisted vehicle'):
         result=service.check_receipt(env.conn,sale(model=model))
         assert not result['ok'] and 'Vehicle model' in result['reason']
+
+def test_owner_requested_classifications():
+    requested = {
+        'mpv': ['Hyundai Tucson', 'Suzuki Jimny', 'Toyota Innova', 'Toyota Innova Zenix', 'Suzuki Carry',
+                'Suzuki Multicab', 'Suzuki Minivan/Transformer', 'Multicab Pickup', 'Multicab Transformer',
+                'Multicab Passenger Type', 'Multicab Closed Van'],
+        'suv': ['Honda CR-V', 'Toyota Hilux', 'Toyota Fortuner', 'Toyota Land Cruiser', 'Toyota Prado',
+                'Ford Ranger', 'Ford Everest', 'Mitsubishi Strada', 'Mitsubishi Triton',
+                'Mitsubishi Montero Sport', 'Nissan Navara', 'Nissan Terra', 'Isuzu D-Max', 'Isuzu mu-X'],
+        'van': ['Kia Carnival', 'Toyota Hiace', 'Toyota Grandia', 'Toyota Super Grandia', 'Nissan Urvan',
+                'Hyundai Starex', 'Hyundai Staria', 'Foton Traveller', 'Maxus G10', 'Maxus V80'],
+    }
+    for kind, models in requested.items():
+        for model in models:
+            assert service.VEHICLE_CLASSES[service.vehicle_model_key(model)] == kind, model
+
+def test_catalog_expansion_20261220():
+    root = Path(__file__).resolve().parents[2]
+    added = json.loads((Path(__file__).with_name('catalog_expansion_20261220.json')).read_text())
+    canonical = json.loads((root/'cloud/aas/vehicle_catalog.json').read_text())
+    assert len(added) == 171 and len(canonical) == 221 + 171
+    for model, kind in added.items():
+        assert canonical[model] == kind, model
+        assert service.VEHICLE_CLASSES[service.vehicle_model_key(model)] == kind, model
+    html = (root/'app/index.html').read_text()
+    assert "'Mercedes-Benz','Lynk & Co']" in html   # brand of "Lynk & Co 03" is "Lynk & Co", not "Lynk"
