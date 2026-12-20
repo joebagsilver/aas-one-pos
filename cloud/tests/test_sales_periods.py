@@ -125,3 +125,53 @@ def test_client_history_range_client_filter_and_no_hidden_cap(env):
     assert h(offset=200000)["records"] == []                                                # old 100000 cap removed
     assert not h(dayFrom="12/01/2026")["ok"]
     assert not env.call(action="clientHistory", **fields(cashier))["ok"]
+
+
+def test_outstanding_amount_of_open_orders(env):
+    owner, cfo, cashier = setup(env)
+    base = {"status": "OPEN", "createdAt": "2026-12-14T03:00:00.000Z", "ticketNo": "SO-9", "plate": "XYZ1",
+            "customerName": "Ana", "vehicle": "Toyota Vios", "services": "Daily Clean", "detailers": ""}
+    new = {**base, "id": "ticket-" + uuid.uuid4().hex[:12], "amountCents": 40000}
+    zero = {**base, "id": "ticket-" + uuid.uuid4().hex[:12], "amountCents": 0}
+    legacy = {**base, "id": "ticket-" + uuid.uuid4().hex[:12]}          # older cashier version: no amount
+    res = env.call(action="syncLiveOrders", orders=[new, zero, legacy], **fields(cashier))["results"]
+    assert all(r["accepted"] for r in res)
+    r = env.call(action="salesSummary", period="today", ownerPin=owner["accessKey"])
+    assert r["openOrders"] == 3 and r["outstandingCents"] == 40000
+    assert r["outstandingKnownCount"] == 2 and r["outstandingUnknownCount"] == 1   # missing is never zero
+    assert r["summary"]["totalCents"] == 0                                         # unpaid is not revenue
+    live = {o["id"]: o for o in env.call(action="liveOrdersView", **fields(cfo))["orders"]}
+    assert live[new["id"]]["amountCents"] == 40000 and "amountCents" not in live[legacy["id"]]
+    for bad in (-1, 1.5, "400", True, 100_000_001):
+        assert not env.call(action="syncLiveOrders", orders=[{**new, "amountCents": bad}], **fields(cashier))["ok"]
+    # Paying the order removes it from the outstanding total.
+    env.call(action="syncLiveOrders", orders=[{**new, "status": "PAID"}], **fields(cashier))
+    r = env.call(action="salesSummary", period="today", ownerPin=owner["accessKey"])
+    assert r["openOrders"] == 2 and r["outstandingCents"] == 0 and r["outstandingUnknownCount"] == 1
+
+
+def test_client_history_dates_pagination_and_details(env):
+    owner, cfo, cashier = setup(env)
+    ids = []
+    for i in range(205):
+        s = sale(createdAt="2026-12-%02dT03:%02d:%02d.000Z" % (1 + i % 20, i // 60, i % 60), customerName="Client %d" % i,
+                 model="Toyota Vios", receiptNo="SER-%d" % i)
+        assert push(env, cashier, "service", s)["status"] == "POSTED"
+        ids.append(s["id"])
+    h = lambda **b: env.call(action="clientHistory", **fields(owner), **b)
+    seen, offset = [], 0
+    while offset is not None:
+        page = h(offset=offset)
+        assert page["totalCount"] == 205
+        seen += [r["id"] for r in page["records"]]
+        offset = page["nextOffset"]
+    assert len(seen) == 205 and set(seen) == set(ids)                         # every record, no duplicates
+    ranged = h(dayFrom="2026-12-01", dayTo="2026-12-05")
+    assert ranged["totalCount"] == sum(1 for i in range(205) if 1 + i % 20 <= 5)
+    assert all("2026-12-01" <= r["date"][:10] <= "2026-12-05" for r in ranged["records"])
+    assert not h(dayFrom="2026-12-10", dayTo="2026-12-01")["ok"]             # reversed range refused
+    assert not h(dayTo="2026-02-30x")["ok"]
+    detail = h(query="SER-7")["records"]
+    one = next(r for r in detail if r["receipt"] == "SER-7")
+    assert one["customerName"] == "Client 7" and one["method"] == "Cash" and one["amount"] == 400
+    assert [i["name"] for i in one["items"]] == ["Daily Clean", "Glass Care"] and one["status"] == "POSTED"

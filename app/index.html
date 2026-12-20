@@ -1580,6 +1580,13 @@ function rememberLiveOrder(order){
   if(order.status==='OPEN')liveOrderSeen[order.id]=true;else delete liveOrderSeen[order.id];
   try{localStorage.setItem(liveOrderSeenKey,JSON.stringify(liveOrderSeen));}catch{}
 }
+// Unpaid amount of an open order, in centavos; omitted (never guessed as zero) when an item has no valid price.
+function liveOrderAmount(t){
+  const items=t.items||[];
+  if(!items.length||!items.every(x=>Number.isFinite(x?.amount)&&x.amount>=0))return {};
+  return {amountCents:items.reduce((sum,x)=>sum+Math.round(x.amount*100),0)};
+}
+function liveOrderAmountText(o){return Number.isInteger(o.amountCents)?php(o.amountCents/100):'Amount not synced (older cashier version)';}
 async function syncLiveOrders(){
   if(liveOrderSending||!hostedPasswordPOS()||!hasPOSConnection()||!access?.passwordSession||!navigator.onLine)return;
   const token=access.accessKey;
@@ -1591,7 +1598,8 @@ async function syncLiveOrders(){
       customerName:String(t.draft?.customerName||'').slice(0,120),
       vehicle:String(t.draft?.model||'').slice(0,120),
       services:(t.items||[]).map(x=>x.name).join(' + ').slice(0,300),
-      detailers:(t.work?.staff||[]).map(x=>x.name).join(' + ').slice(0,250)}))
+      detailers:(t.work?.staff||[]).map(x=>x.name).join(' + ').slice(0,250),
+      ...liveOrderAmount(t)}))
     .filter(t=>t.status==='OPEN'||liveOrderAck.get(t.id)!==JSON.stringify(t));
   if(!payload.length)return;
   liveOrderSending=true;
@@ -1617,12 +1625,13 @@ async function refreshLiveOrders(root,token){
     if(!Array.isArray(response.orders))throw Error('Live order data unavailable');
     const rows=response.orders;
     panel.innerHTML='<h2>Open wash orders · '+rows.length+'</h2><p class="note">Assigned orders are marked assigned / in wash, not confirmed physically washing. Updated '+esc(new Date(response.serverTime).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila'}))+'</p>'+
-      (rows.map(t=>{const stale=Date.now()-Date.parse(t.lastSeenAt)>60000;return '<div class="line"><span><b>'+esc(t.customerName||'Client name unavailable')+'</b><small>'+esc(t.plate)+' · '+esc(t.vehicle)+'</small><small>'+esc(t.ticketNo)+' · '+esc(t.services)+' · '+esc(t.detailers||'Unassigned')+'</small><small>'+esc(stale?'STALE — cashier last seen '+humanDate(t.lastSeenAt):(t.detailers?'ASSIGNED / IN WASH':'WAITING FOR ASSIGNMENT'))+'</small></span></div>';}).join('')||'<p class="note">No synced open orders. Unsynced or legacy-device orders may not appear.</p>');
+      (rows.map(t=>{const stale=Date.now()-Date.parse(t.lastSeenAt)>60000;return '<div class="line"><span><b>'+esc(t.customerName||'Client name unavailable')+'</b><small>'+esc(t.plate)+' · '+esc(t.vehicle)+'</small><small>Unpaid: '+esc(liveOrderAmountText(t))+'</small><small>'+esc(t.ticketNo)+' · '+esc(t.services)+' · '+esc(t.detailers||'Unassigned')+'</small><small>'+esc(stale?'STALE — cashier last seen '+humanDate(t.lastSeenAt):(t.detailers?'ASSIGNED / IN WASH':'WAITING FOR ASSIGNMENT'))+'</small></span></div>';}).join('')||'<p class="note">No synced open orders. Unsynced or legacy-device orders may not appear.</p>');
   }catch(error){if(root.isConnected&&access?.accessKey===token)panel.innerHTML='<h2>Open wash orders</h2><p class="note">Live monitoring unavailable: '+esc(error.message)+'</p>';}
 }
 
 // Owner/CFO central records: read-only history across all V2 cashier devices.
 let managerLocalBilling=false;
+let centralPreset=null;   // date range handed over by the Owner/CFO dashboard period
 function managerRecordsScreen(mode){
   const main=document.getElementById('content');
   if(main.querySelector('#centralRecords')?.dataset.mode===mode)return;
@@ -1633,6 +1642,8 @@ function managerRecordsScreen(mode){
     <p class="note" id="centralRecordStatus" role="status">Loading…</p><div id="centralRecordList"></div><button id="centralNext" class="btn" hidden>Load more</button>
   </section>`;
   const root=main.querySelector('#centralRecords'),token=access.accessKey;
+  if(centralPreset&&mode==='transactions'){root.querySelector('#centralDate').value=centralPreset.from;root.querySelector('#centralDateTo').value=centralPreset.to;}
+  centralPreset=null;
   root.querySelector('#centralLocalBilling')?.addEventListener('click',()=>{managerLocalBilling=true;main.innerHTML=window.showTickets()+'<button type="button" class="btn" id="centralBack">Back to all devices</button>';main.querySelector('#centralBack').onclick=()=>{managerLocalBilling=false;managerRecordsScreen(mode);};});
   let history=[],offset=0,generation=0,clientFilter='';
   function saleCard(row){
@@ -1664,16 +1675,18 @@ function managerRecordsScreen(mode){
     root.querySelector('#centralRecordStatus').textContent='Loading central records…';
     try{
       const from=root.querySelector('#centralDate').value,to=root.querySelector('#centralDateTo').value;
+      if(from&&to&&from>to)throw Error('The From date must be on or before the To date.');
       const range=to?{dayFrom:from||undefined,dayTo:to}:{day:from};
       const result=await menuRequest({action:'clientHistory',...accessFields(),query:clientFilter?'':root.querySelector('#centralQuery').value.trim(),...(clientFilter?{customerId:clientFilter}:range),offset},accessEndpoint);
       if(!root.isConnected||access?.accessKey!==token||serial!==generation)return;
       if(!Array.isArray(result.records))throw Error('Records unavailable');
-      history=history.concat(result.records);offset=result.nextOffset;renderRows();root.querySelector('#centralNext').hidden=offset==null;
-      root.querySelector('#centralRecordStatus').textContent=history.length+' transaction(s) loaded · from all synced devices';
+      const loaded=new Set(history.map(r=>r.id));
+      history=history.concat(result.records.filter(r=>!loaded.has(r.id)));offset=result.nextOffset;renderRows();root.querySelector('#centralNext').hidden=offset==null;
+      root.querySelector('#centralRecordStatus').textContent=(Number.isInteger(result.totalCount)?history.length+' of '+result.totalCount:history.length)+' transaction(s) loaded · from all synced devices'+(offset!=null?' · use Load more for the rest':'');
       if(mode==='tickets'){
         const live=await menuRequest({action:'liveOrdersView',...accessFields()},accessEndpoint);
         if(!root.isConnected||access?.accessKey!==token||serial!==generation)return;
-        root.querySelector('#centralOpenOrders').innerHTML='<h2>Ongoing wash orders · '+live.orders.length+'</h2>'+ (live.orders.map(o=>'<div class="line"><span><b>'+esc(o.customerName||'Client name unavailable')+'</b><small>'+esc(o.vehicle)+' · '+esc(o.plate)+'</small><small>'+esc(o.services)+' · '+esc(o.detailers||'Waiting assignment')+'</small><small>'+esc(Date.now()-Date.parse(o.lastSeenAt)>60000?'Stale – cashier offline or not refreshed':'Synced open order')+'</small></span></div>').join('')||'<p class="note">No synced open orders.</p>');
+        root.querySelector('#centralOpenOrders').innerHTML='<h2>Ongoing wash orders · '+live.orders.length+'</h2>'+ (live.orders.map(o=>'<div class="line"><span><b>'+esc(o.customerName||'Client name unavailable')+'</b><small>'+esc(o.vehicle)+' · '+esc(o.plate)+'</small><small>Unpaid: '+esc(liveOrderAmountText(o))+'</small><small>'+esc(o.services)+' · '+esc(o.detailers||'Waiting assignment')+'</small><small>'+esc(Date.now()-Date.parse(o.lastSeenAt)>60000?'Stale – cashier offline or not refreshed':'Synced open order')+'</small></span></div>').join('')||'<p class="note">No synced open orders.</p>');
       }
     }catch(error){if(root.isConnected&&serial===generation)root.querySelector('#centralRecordStatus').textContent='Unable to refresh: '+error.message;}
   }
@@ -1725,6 +1738,10 @@ function managerDashboard() {
   };
   period.onchange=changed;from.onchange=changed;to.onchange=changed;
   main.querySelector('#managerRefreshSales').onclick=()=>void refreshManagerDashboard();
+  main.querySelector('#managerRecentSales').addEventListener('click',e=>{
+    const btn=e.target.closest('[data-period-transactions]');if(!btn)return;
+    const [from,to]=btn.dataset.periodTransactions.split('|');centralPreset={from,to};setTab('transactions');
+  });
   void refreshManagerDashboard();
 }
 async function refreshManagerDashboard(){
@@ -1755,6 +1772,9 @@ async function refreshManagerDashboard(){
       ['Paid service orders · vehicles washed',String(summary.paidServiceCount)],
       ['Average transaction',moneyCents(summary.averageCents)],
       ['Ongoing unpaid orders (now)',String(result.openOrders)],
+      ['Outstanding unpaid amount (now)',Number.isInteger(result.outstandingCents)
+        ?moneyCents(result.outstandingCents)+(result.outstandingUnknownCount?' + '+result.outstandingUnknownCount+' order(s) without amount':'')
+        :'Not available'],
       ['For review (not counted)',String(summary.reviewCount)],
       ['Voided sales',summary.voidCount+' · '+moneyCents(summary.voidCents)]
     ].map(([label,value])=>`<div class="metric"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
@@ -1763,7 +1783,8 @@ async function refreshManagerDashboard(){
       '<p class="note">Collected payments only. Unpaid and ongoing orders are never counted as sales.</p>';
     root.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2>'+(single
       ?(day.sales.slice(-15).reverse().map(row=>`<div class="line"><span><b>${esc(row.customerName||'Client name unavailable')}</b><small>${esc(row.plate||'')} ${esc(row.receipt)}</small><small>${esc(row.staff)} · ${esc(row.method)} · ${row.kind==='service'?'Auto Spa':'F&B'}</small></span><b>${php(row.amount)}</b></div>`).join('')||'<p class="note">No posted sales for this date.</p>')
-      :'<p class="note">'+summary.postedCount+' posted sale(s) in this period. Open Transaction History to see each record.</p><button class="btn" data-tab="transactions">Transaction history</button>');
+      :'<p class="note">'+summary.postedCount+' posted sale(s) in this period.</p>')
+      +'<button class="btn" type="button" data-period-transactions="'+esc(summary.start)+'|'+esc(summary.end)+'">View every transaction · '+esc(single?summary.start:summary.start+' to '+summary.end)+'</button>';
     managerLastSync=Date.now();
     status.textContent='Synced across devices · Updated '+new Date(managerLastSync).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'numeric',minute:'2-digit'});
   } catch(error){if(root.isConnected)status.textContent='Not refreshed: '+error.message+' · '+(managerLastSync?'Last successful update '+new Date(managerLastSync).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'numeric',minute:'2-digit'})+'. Figures shown may be STALE.':'No figures loaded yet.');}

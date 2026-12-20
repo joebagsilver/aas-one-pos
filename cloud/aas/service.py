@@ -451,7 +451,14 @@ def sales_summary(conn, body):
                         "averageCents": round(total / posted) if posted else 0,
                         "paymentCents": payment_cents, "reviewCount": review,
                         "voidCount": void["n"], "voidCents": void["cents"]},
-            "openOrders": len(live_orders_view(conn)["orders"]), "serverTime": iso_now()}
+            **open_order_totals(live_orders_view(conn)["orders"]), "serverTime": iso_now()}
+
+
+def open_order_totals(orders):
+    # Orders synced by older cashier versions carry no amount: count them, never treat them as zero.
+    known = [o["amountCents"] for o in orders if isinstance(o.get("amountCents"), int)]
+    return {"openOrders": len(orders), "outstandingCents": sum(known),
+            "outstandingKnownCount": len(known), "outstandingUnknownCount": len(orders) - len(known)}
 
 
 def shampoo_yield(conn):
@@ -559,6 +566,12 @@ def sync_live_orders(conn, body, actor):
             if not isinstance(value,str) or len(value)>cap:
                 raise AppError("Invalid live order field.")
             clean[key] = value
+        # Unpaid amount of the order (optional: cashier versions before 2026-12-20 do not send it).
+        amount = order.get("amountCents")
+        if amount is not None:
+            if not isinstance(amount,int) or isinstance(amount,bool) or not 0 <= amount <= 100_000_000:
+                raise AppError("Invalid live order amount.")
+            clean["amountCents"] = amount
         prior = conn.execute("SELECT account_id,status,created_at FROM live_service_orders WHERE ticket_id=?", (tid,)).fetchone()
         if prior and (prior["account_id"] != actor["id"] and actor["role"] not in ("owner","cfo")
                       or prior["created_at"] != created):
@@ -585,6 +598,8 @@ def client_history(conn, body):
     for value in (day_from, day_to):
         if value and (not isinstance(value,str) or not DAY_RE.fullmatch(value)):
             raise AppError("Choose a valid date.")
+    if day_from and day_to and day_from > day_to:
+        raise AppError("The start date must be on or before the end date.")
     customer_id = body.get("customerId") or ""
     if not isinstance(customer_id,str) or len(customer_id)>100:
         raise AppError("Invalid client.")
@@ -617,7 +632,8 @@ def client_history(conn, body):
                        "vehicleId":str(p.get("vehicleId") or "")[:100],"model":str(p.get("model") or "")[:120],
                        "plate":str(p.get("plate") or "")[:40],"date":r["device_time"],"status":"VOIDED" if r["voided_at"] else r["status"],
                        "voidReason":r["void_reason"] or "","method":r["payment"],"amount":amount_value(r),"staff":r["staff"],"items":items})
-    return {"records":result,"nextOffset":offset+100 if len(rows)>100 else None}
+    total=conn.execute("SELECT COUNT(*) FROM events e WHERE "+" AND ".join(where),params).fetchone()[0]
+    return {"records":result,"nextOffset":offset+100 if len(rows)>100 else None,"totalCount":total}
 
 
 def live_orders_view(conn):
