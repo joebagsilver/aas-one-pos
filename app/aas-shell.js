@@ -281,45 +281,68 @@
   /* ---------- Car brand suggestions (Vehicle make / model) ---------- */
 
   // Ordered by how common they are in the Philippines; ties go to the earlier brand.
-  var BRANDS = ['Toyota', 'Mitsubishi', 'Nissan', 'Honda', 'Ford', 'Isuzu', 'Suzuki', 'Hyundai', 'Kia',
+  var BRANDS = ['Toyota', 'Mitsubishi', 'Nissan', 'Honda', 'Ford', 'Isuzu', 'Suzuki', 'Multicab', 'Hyundai', 'Kia',
     'Mazda', 'Chevrolet', 'Subaru', 'Geely', 'Chery', 'MG', 'BYD', 'GAC', 'Changan', 'Foton', 'JAC',
     'Jetour', 'GWM', 'Haval', 'Tank', 'Maxus', 'Kaicene', 'Lexus', 'BMW', 'Mercedes-Benz', 'Audi',
     'Volkswagen', 'Volvo', 'Porsche', 'Land Rover', 'Jaguar', 'Jeep', 'Dodge', 'RAM', 'Peugeot', 'Mini',
     'Tesla', 'Tata', 'Mahindra', 'Hino', 'Fuso', 'Yamaha', 'Kawasaki', 'Ducati', 'Harley-Davidson',
     'KTM', 'Royal Enfield'];
 
-  // 1.0.8: models offered after the brand; picking one also sets the vehicle class (price follows it).
+  // 1.0.8: models offered after the brand. Picking or typing one (variants included, e.g. "Jimny GLX")
+  // sets "Vehicle classification", so the price follows the class.
   var MODELS = {
-    Suzuki: [{ name: 'Minivan/Transformer', type: 'mpv' }]
+    Toyota: [['Innova', 'mpv'], ['Innova Zenix', 'mpv'], ['Hilux', 'suv'], ['Fortuner', 'suv'],
+      ['Land Cruiser', 'suv'], ['Prado', 'suv'], ['Hiace', 'van'], ['Grandia', 'van'], ['Super Grandia', 'van']],
+    Honda: [['CR-V', 'suv']],
+    Hyundai: [['Tucson', 'mpv']],
+    Kia: [['Carnival', 'van']],
+    Ford: [['Ranger', 'suv'], ['Everest', 'suv']],
+    Mitsubishi: [['Strada', 'suv'], ['Triton', 'suv'], ['Montero Sport', 'suv']],
+    Nissan: [['Navara', 'suv'], ['Terra', 'suv']],
+    Isuzu: [['D-Max', 'suv'], ['mu-X', 'suv']],
+    // Every Suzuki Carry and Multicab is MPV/Crossover, whatever the body.
+    Suzuki: [['Minivan/Transformer', 'mpv'], ['Jimny', 'mpv'], ['Carry', 'mpv'], ['Multicab', 'mpv']],
+    Multicab: [['Pickup', 'mpv'], ['Transformer', 'mpv'], ['Passenger Type', 'mpv'], ['Closed Van', 'mpv']]
   };
+  var BRAND_CLASS = { Multicab: 'mpv' };                        // any Multicab, listed or not
+
+  function key(text) { return text.toLowerCase().replace(/[^a-z0-9]/g, ''); }
 
   function modelOf(value) {
-    var m = /^(\S+)\s+(.*)$/.exec(value);
+    var m = /^(\S+)\s*(.*)$/.exec(value);
     if (!m) return null;
     var brand = BRANDS.filter(function (b) { return b.toLowerCase() === m[1].toLowerCase(); })[0];
-    if (!brand || !MODELS[brand]) return null;
+    if (!brand || !(MODELS[brand] || BRAND_CLASS[brand])) return null;
     return { brand: brand, rest: m[2] };
   }
 
   function modelMatches(value) {
     var bm = modelOf(value);
-    if (!bm) return [];
-    var q = bm.rest.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!bm || !MODELS[bm.brand]) return [];
+    var q = key(bm.rest);
     return MODELS[bm.brand].filter(function (md) {
-      var n = md.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-      return n !== q && (n.indexOf(q) === 0 || md.name.toLowerCase().split(/[^a-z0-9]+/).some(function (w) { return q && w.indexOf(q) === 0; }));
-    }).map(function (md) { return bm.brand + ' ' + md.name; });
+      var n = key(md[0]);
+      return n !== q && (n.indexOf(q) === 0 || md[0].toLowerCase().split(/[^a-z0-9]+/).some(function (w) { return q && w.indexOf(q) === 0; }));
+    }).map(function (md) { return bm.brand + ' ' + md[0]; });
   }
 
-  // Known model typed or picked → choose its class in "Vehicle classification".
+  // Class for "Brand Model [variant]": the longest listed model the text starts with, else the brand's class.
+  function classOf(value) {
+    var bm = modelOf(value);
+    if (!bm) return null;
+    var q = key(bm.rest), best = null;
+    (MODELS[bm.brand] || []).forEach(function (md) {
+      var n = key(md[0]);
+      if (q.indexOf(n) === 0 && (!best || n.length > key(best[0]).length)) best = md;
+    });
+    return best ? best[1] : (BRAND_CLASS[bm.brand] || null);
+  }
+
   function applyModelClass(input) {
-    var bm = modelOf(input.value.trim());
-    if (!bm) return;
-    var q = bm.rest.toLowerCase().replace(/[^a-z0-9]/g, '');
-    var md = MODELS[bm.brand].filter(function (x) { return x.name.toLowerCase().replace(/[^a-z0-9]/g, '') === q; })[0];
+    var type = classOf(input.value.trim());
     var sel = document.getElementById('type');
-    if (!md || !sel || sel.value === md.type || !sel.querySelector('option[value="' + md.type + '"]')) return;
-    sel.value = md.type;
+    if (!type || !sel || sel.value === type || !sel.querySelector('option[value="' + type + '"]')) return;
+    sel.value = type;
     sel.dispatchEvent(new Event('change', { bubbles: true }));   // POS sets the class and re-prices
   }
 
@@ -353,7 +376,7 @@
   function closeBrands() { if (brandBox) { brandBox.remove(); brandBox = null; } }
 
   function pickBrand(input, name) {
-    if (modelOf(name)) {                                       // a full "Brand Model" suggestion
+    if (name.indexOf(' ') !== -1 && modelOf(name) && MODELS[modelOf(name).brand]) {   // a "Brand Model" suggestion
       input.value = name;
       closeBrands();
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -368,6 +391,9 @@
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
     input.dispatchEvent(new Event('input', { bubbles: true })); // POS saves it as usual
+    applyModelClass(input);                                    // e.g. any Multicab → MPV
+    var again = document.getElementById('model');              // the POS may have redrawn the form
+    if (again && again !== document.activeElement) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
   }
 
   function showBrands(input) {
