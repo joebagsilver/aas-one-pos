@@ -1629,12 +1629,12 @@ function managerRecordsScreen(mode){
   main.innerHTML=`<section id="centralRecords" data-mode="${esc(mode)}" class="stack">
     <div class="heading"><div><h1>${mode==='tickets'?'Billing · All devices':mode==='customers'?'Client & Vehicle Records':'Transaction History'}</h1><p>Central V2 records · select any client or transaction to view details.</p></div></div>
     ${mode==='tickets'?'<section class="panel" id="centralOpenOrders"><h2>Ongoing wash orders</h2><p class="note">Loading…</p></section><button class="btn" id="centralLocalBilling">Open local cashier billing</button>':''}
-    <form id="centralSearch" class="panel formgrid"><label>Search client, plate, vehicle or receipt<input id="centralQuery" type="search" maxlength="120" placeholder="Search records"></label><label>Date (optional)<input id="centralDate" type="date" value="${mode==='tickets'?esc(manilaDay()):''}"></label><button class="btn gold" type="submit">Search / Refresh</button></form>
+    <form id="centralSearch" class="panel formgrid"><label>Search client, plate, vehicle or receipt<input id="centralQuery" type="search" maxlength="120" placeholder="Search records"></label><label>From date (optional)<input id="centralDate" type="date" value="${mode==='tickets'?esc(manilaDay()):''}"></label><label>To date<input id="centralDateTo" type="date"></label><button class="btn gold" type="submit">Search / Refresh</button></form>
     <p class="note" id="centralRecordStatus" role="status">Loading…</p><div id="centralRecordList"></div><button id="centralNext" class="btn" hidden>Load more</button>
   </section>`;
   const root=main.querySelector('#centralRecords'),token=access.accessKey;
   root.querySelector('#centralLocalBilling')?.addEventListener('click',()=>{managerLocalBilling=true;main.innerHTML=window.showTickets()+'<button type="button" class="btn" id="centralBack">Back to all devices</button>';main.querySelector('#centralBack').onclick=()=>{managerLocalBilling=false;managerRecordsScreen(mode);};});
-  let history=[],offset=0,generation=0;
+  let history=[],offset=0,generation=0,clientFilter='';
   function saleCard(row){
     const title=row.customerName||'Client name unavailable';
     const test=/^LEOJ\s+BAGTAS\s+TEST(?:\s+\d+)?$/i.test(title.trim());
@@ -1647,14 +1647,15 @@ function managerRecordsScreen(mode){
   }
   function renderRows(){
     const target=root.querySelector('#centralRecordList');
-    if(!history.length){target.innerHTML='<div class="empty">No matching central transactions.</div>';return;}
-    if(mode!=='customers'){target.innerHTML=history.map(saleCard).join('');return;}
+    const banner=clientFilter?'<p class="note">Showing every synced visit and F&amp;B purchase of one client. <button class="btn" type="button" data-central-client="">Back to search</button></p>':'';
+    if(!history.length){target.innerHTML=banner+'<div class="empty">No matching central transactions.</div>';return;}
+    if(mode!=='customers'){target.innerHTML=banner+history.map(saleCard).join('');return;}
     // An actual customer ID is used when available; never merge unrelated customers by matching names.
     const groups=new Map();
     history.forEach(row=>{const key=row.customerId||row.ticketNo||row.id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);});
-    target.innerHTML=[...groups.values()].map(rows=>{
+    target.innerHTML=banner+[...groups.values()].map(rows=>{
       const units=new Map();rows.forEach(row=>{const key=row.vehicleId||row.plate||row.id;if(!units.has(key))units.set(key,[]);units.get(key).push(row);});
-      return '<details class="panel" style="margin-bottom:10px"><summary style="cursor:pointer;min-height:44px"><b>'+esc(rows[0].customerName||'Client name unavailable')+'</b><small style="display:block">'+units.size+' unit(s) · '+rows.length+' transaction(s)</small></summary>'+[...units.values()].map(list=>'<h3>'+esc(list[0].model||'Vehicle')+' · '+esc(list[0].plate||'No plate')+'</h3>'+list.map(saleCard).join('')).join('')+'</details>';
+      return '<details class="panel" style="margin-bottom:10px"><summary style="cursor:pointer;min-height:44px"><b>'+esc(rows[0].customerName||'Client name unavailable')+'</b><small style="display:block">'+units.size+' unit(s) · '+rows.length+' transaction(s)</small></summary>'+(rows[0].customerId&&clientFilter!==rows[0].customerId?'<button class="btn" type="button" data-central-client="'+esc(rows[0].customerId)+'">Show complete history of this client</button>':'')+[...units.values()].map(list=>'<h3>'+esc(list[0].model||'Vehicle')+' · '+esc(list[0].plate||'No plate')+'</h3>'+list.map(saleCard).join('')).join('')+'</details>';
     }).join('');
   }
   async function refresh(reset){
@@ -1662,7 +1663,9 @@ function managerRecordsScreen(mode){
     if(reset){offset=0;history=[];}
     root.querySelector('#centralRecordStatus').textContent='Loading central records…';
     try{
-      const result=await menuRequest({action:'clientHistory',...accessFields(),query:root.querySelector('#centralQuery').value.trim(),day:root.querySelector('#centralDate').value,offset},accessEndpoint);
+      const from=root.querySelector('#centralDate').value,to=root.querySelector('#centralDateTo').value;
+      const range=to?{dayFrom:from||undefined,dayTo:to}:{day:from};
+      const result=await menuRequest({action:'clientHistory',...accessFields(),query:clientFilter?'':root.querySelector('#centralQuery').value.trim(),...(clientFilter?{customerId:clientFilter}:range),offset},accessEndpoint);
       if(!root.isConnected||access?.accessKey!==token||serial!==generation)return;
       if(!Array.isArray(result.records))throw Error('Records unavailable');
       history=history.concat(result.records);offset=result.nextOffset;renderRows();root.querySelector('#centralNext').hidden=offset==null;
@@ -1674,7 +1677,8 @@ function managerRecordsScreen(mode){
       }
     }catch(error){if(root.isConnected&&serial===generation)root.querySelector('#centralRecordStatus').textContent='Unable to refresh: '+error.message;}
   }
-  root.querySelector('#centralSearch').onsubmit=e=>{e.preventDefault();void refresh(true);};
+  root.querySelector('#centralSearch').onsubmit=e=>{e.preventDefault();clientFilter='';void refresh(true);};
+  root.addEventListener('click',e=>{const btn=e.target.closest('[data-central-client]');if(!btn)return;clientFilter=btn.dataset.centralClient;void refresh(true);});
   root.querySelector('#centralNext').onclick=()=>{if(offset!=null)void refresh(false);};
   root.addEventListener('click',e=>{
     const btn=e.target.closest('[data-central-void]');if(!btn||access?.role!=='owner')return;
@@ -1691,51 +1695,79 @@ function managerRecordsScreen(mode){
 
 let managerDashboardDay=manilaDay();
 let managerDashboardLoading=false;
+// Sales period (Asia/Manila, resolved by the server): Monday–Sunday weeks, calendar months and years.
+let managerPeriod='today', managerStart=manilaDay(), managerEnd=manilaDay(), managerLastSync=null;
+const MANAGER_PERIODS=[['today','Today'],['yesterday','Yesterday'],['thisWeek','This week (Mon–Sun)'],['lastWeek','Last week'],
+  ['thisMonth','This month'],['lastMonth','Last month'],['thisYear','This year'],['custom','Custom date range']];
+function managerPeriodKey(){return managerPeriod==='custom'?'custom:'+managerStart+':'+managerEnd:managerPeriod;}
 function managerDashboard() {
   const main=document.getElementById('content');
   if(document.getElementById('managerDashboard') && main.dataset.managerRole===access.role) return;
   main.dataset.managerRole=access.role;
   main.innerHTML=`<section id="managerDashboard" class="stack">
     <div class="heading"><div><div class="eyebrow">AESTHETIC AUTO SPA</div><h1>${access.role==='owner'?'Owner':'CFO'} Dashboard</h1><p>Welcome, ${esc(access.name)}</p></div></div>
-    <div class="panel formgrid"><div class="field"><label for="managerSalesDate">Sales date</label><input id="managerSalesDate" type="date" value="${esc(managerDashboardDay)}"></div><div class="field"><label>Central sales ledger</label><button class="btn gold" id="managerRefreshSales">Refresh sales</button></div><p class="note" id="managerSalesStatus" aria-live="polite">Loading posted sales…</p></div>
+    <div class="panel formgrid"><div class="field"><label for="managerPeriod">Sales period</label><select id="managerPeriod">${MANAGER_PERIODS.map(([v,l])=>`<option value="${v}" ${managerPeriod===v?'selected':''}>${esc(l)}</option>`).join('')}</select></div>
+    <div class="field" id="managerCustom" ${managerPeriod==='custom'?'':'hidden'}><label for="managerStart">From</label><input id="managerStart" type="date" value="${esc(managerStart)}"><label for="managerEnd">To</label><input id="managerEnd" type="date" value="${esc(managerEnd)}"></div><div class="field"><label>Central sales ledger</label><button class="btn gold" id="managerRefreshSales">Refresh sales</button></div><p class="note" id="managerSalesStatus" aria-live="polite">Loading posted sales…</p></div>
     <div id="managerSalesMetrics" class="metrics" aria-live="polite"><div class="metric"><span>Synced sales</span><strong>—</strong></div><div class="metric"><span>Paid service orders</span><strong>—</strong></div><div class="metric"><span>F&amp;B sales</span><strong>—</strong></div></div>
     <section id="managerLiveOrders" class="panel"><h2>Open wash orders</h2><p class="note">Loading live orders…</p></section>
     <section id="managerSalesBreakdown" class="panel"><h2>Payment breakdown</h2><p class="note">Waiting for central ledger…</p></section>
     <section class="panel"><div class="ptitle">Manage operations</div><div class="buttons"><button class="btn gold" data-aas-go="order">New Service Order</button><button class="btn" data-aas-go="billing">Billing</button><button class="btn" data-tab="customers">Client & vehicle records</button><button class="btn" data-tab="finance">Sales history &amp; incentives</button><button class="btn" data-action="ownerMenu">Manage prices &amp; services</button></div><p class="note">Open orders reflect synced V2 cashier devices; offline and legacy devices may not appear.</p></section>
     <section id="managerRecentSales" class="panel"><h2>Recent posted sales</h2><p class="note">Loading…</p></section>
   </section>`;
-  const date=main.querySelector('#managerSalesDate');
-  date.onchange=()=>{if(date.value){managerDashboardDay=date.value;main.querySelectorAll('#managerSalesMetrics strong').forEach(node=>node.textContent='—');main.querySelector('#managerSalesBreakdown').innerHTML='<h2>Payment breakdown</h2><p class="note">Loading selected date…</p>';main.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2><p class="note">Loading selected date…</p>';void refreshManagerDashboard();}};
+  const period=main.querySelector('#managerPeriod'),from=main.querySelector('#managerStart'),to=main.querySelector('#managerEnd');
+  const changed=()=>{
+    managerPeriod=period.value;main.querySelector('#managerCustom').hidden=managerPeriod!=='custom';
+    if(managerPeriod==='custom'){if(!from.value||!to.value||from.value>to.value)return;managerStart=from.value;managerEnd=to.value;}
+    main.querySelectorAll('#managerSalesMetrics strong').forEach(node=>node.textContent='—');
+    main.querySelector('#managerSalesBreakdown').innerHTML='<h2>Payment breakdown</h2><p class="note">Loading selected period…</p>';
+    main.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2><p class="note">Loading selected period…</p>';
+    void refreshManagerDashboard();
+  };
+  period.onchange=changed;from.onchange=changed;to.onchange=changed;
   main.querySelector('#managerRefreshSales').onclick=()=>void refreshManagerDashboard();
   void refreshManagerDashboard();
 }
 async function refreshManagerDashboard(){
   const root=document.getElementById('managerDashboard');
   if(!root||!access||!['owner','cfo'].includes(access.role)||managerDashboardLoading)return;
-  const day=managerDashboardDay, token=access.accessKey;
+  const key=managerPeriodKey(), token=access.accessKey;
   const status=root.querySelector('#managerSalesStatus');
   managerDashboardLoading=true;
   status.textContent='Updating central ledger…';
   void refreshLiveOrders(root,token);
   try {
-    const result=await menuRequest({action:'financeView',...accessFields(),day},accessEndpoint);
-    if(!root.isConnected||access?.accessKey!==token||managerDashboardDay!==day)return;
+    const body={action:'salesSummary',...accessFields(),period:managerPeriod};
+    if(managerPeriod==='custom'){body.start=managerStart;body.end=managerEnd;}
+    const result=await menuRequest(body,accessEndpoint);
+    if(!root.isConnected||access?.accessKey!==token||managerPeriodKey()!==key)return;
     const summary=result.summary;
-    if(!summary||!Array.isArray(result.sales))throw Error('Central sales summary is unavailable. Refresh / Update POS.');
+    if(!summary||!summary.paymentCents)throw Error('Central sales summary is unavailable. Refresh / Update POS.');
+    // Itemized list only for a single day (the existing per-day ledger view).
+    const single=summary.start===summary.end;
+    const day=single?await menuRequest({action:'financeView',...accessFields(),day:summary.start},accessEndpoint):null;
+    if(!root.isConnected||access?.accessKey!==token||managerPeriodKey()!==key)return;
+    managerDashboardDay=summary.start;
     const moneyCents=n=>php(n/100);
     root.querySelector('#managerSalesMetrics').innerHTML=[
-      ['Total synced sales',moneyCents(summary.totalCents)],
-      ['Paid service orders',String(summary.paidServiceCount)],
+      ['Total posted sales (collected)',moneyCents(summary.totalCents)],
       ['Auto Spa sales',moneyCents(summary.serviceCents)],
       ['F&B sales',moneyCents(summary.foodCents)],
-      ['For review',String(summary.reviewCount)],
-      ['Voided sales',String(summary.voidCount)]
+      ['Paid service orders · vehicles washed',String(summary.paidServiceCount)],
+      ['Average transaction',moneyCents(summary.averageCents)],
+      ['Ongoing unpaid orders (now)',String(result.openOrders)],
+      ['For review (not counted)',String(summary.reviewCount)],
+      ['Voided sales',summary.voidCount+' · '+moneyCents(summary.voidCents)]
     ].map(([label,value])=>`<div class="metric"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
-    root.querySelector('#managerSalesBreakdown').innerHTML='<h2>Payment breakdown</h2>'+(['Cash','GCash','Maya','Card'].map(method=>`<div class="line"><span>${method}</span><b>${moneyCents(summary.paymentCents[method]||0)}</b></div>`).join(''));
-    root.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2>'+(result.sales.slice(-15).reverse().map(row=>`<div class="line"><span><b>${esc(row.customerName||'Client name unavailable')}</b><small>${esc(row.plate||'')} ${esc(row.receipt)}</small><small>${esc(row.staff)} · ${esc(row.method)} · ${row.kind==='service'?'Auto Spa':'F&B'}</small></span><b>${php(row.amount)}</b></div>`).join('')||'<p class="note">No posted sales for this date.</p>');
-    status.textContent='Synced across devices · Updated '+new Date().toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'numeric',minute:'2-digit'});
-  } catch(error){if(root.isConnected)status.textContent='Not refreshed: '+error.message+' · Existing figures may be stale.';}
-  finally{managerDashboardLoading=false;if(root.isConnected&&managerDashboardDay!==day)void refreshManagerDashboard();}
+    root.querySelector('#managerSalesBreakdown').innerHTML='<h2>Payment breakdown · '+esc(summary.start===summary.end?summary.start:summary.start+' to '+summary.end)+'</h2>'+
+      ([['Cash','Cash'],['GCash','GCash'],['Maya','Maya'],['Card','Debit/Credit Card']].map(([method,label])=>`<div class="line"><span>${label}</span><b>${moneyCents(summary.paymentCents[method]||0)}</b></div>`).join(''))+
+      '<p class="note">Collected payments only. Unpaid and ongoing orders are never counted as sales.</p>';
+    root.querySelector('#managerRecentSales').innerHTML='<h2>Recent posted sales</h2>'+(single
+      ?(day.sales.slice(-15).reverse().map(row=>`<div class="line"><span><b>${esc(row.customerName||'Client name unavailable')}</b><small>${esc(row.plate||'')} ${esc(row.receipt)}</small><small>${esc(row.staff)} · ${esc(row.method)} · ${row.kind==='service'?'Auto Spa':'F&B'}</small></span><b>${php(row.amount)}</b></div>`).join('')||'<p class="note">No posted sales for this date.</p>')
+      :'<p class="note">'+summary.postedCount+' posted sale(s) in this period. Open Transaction History to see each record.</p><button class="btn" data-tab="transactions">Transaction history</button>');
+    managerLastSync=Date.now();
+    status.textContent='Synced across devices · Updated '+new Date(managerLastSync).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'numeric',minute:'2-digit'});
+  } catch(error){if(root.isConnected)status.textContent='Not refreshed: '+error.message+' · '+(managerLastSync?'Last successful update '+new Date(managerLastSync).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'numeric',minute:'2-digit'})+'. Figures shown may be STALE.':'No figures loaded yet.');}
+  finally{managerDashboardLoading=false;if(root.isConnected&&managerPeriodKey()!==key)void refreshManagerDashboard();}
 }
 setInterval(()=>{if(!document.hidden&&tab==='home'&&document.getElementById('managerDashboard'))void refreshManagerDashboard();},30000);
 
