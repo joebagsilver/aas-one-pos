@@ -383,6 +383,74 @@ def finance_view(conn, day, base_url):
             "postedCount":len(rows), "paymentCents":payment_cents, "reviewCount":review, "voidCount":voided}}
 
 
+PERIODS = ("today", "yesterday", "thisWeek", "lastWeek", "thisMonth", "lastMonth", "thisYear", "custom")
+
+
+def period_range(period, start=None, end=None, today=None):
+    """Asia/Manila calendar periods. Weeks run Monday to Sunday; months and years are calendar ones."""
+    today = today or datetime.now(MANILA).date()
+    if period == "today":
+        return today, today
+    if period == "yesterday":
+        d = today - timedelta(days=1)
+        return d, d
+    if period in ("thisWeek", "lastWeek"):
+        monday = today - timedelta(days=today.weekday()) - timedelta(days=7 if period == "lastWeek" else 0)
+        return monday, monday + timedelta(days=6)
+    if period == "thisMonth":
+        first = today.replace(day=1)
+        return first, (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    if period == "lastMonth":
+        last = today.replace(day=1) - timedelta(days=1)
+        return last.replace(day=1), last
+    if period == "thisYear":
+        return today.replace(month=1, day=1), today.replace(month=12, day=31)
+    if period == "custom":
+        try:
+            a = datetime.strptime(start, "%Y-%m-%d").date() if isinstance(start, str) and DAY_RE.fullmatch(start) else None
+            b = datetime.strptime(end, "%Y-%m-%d").date() if isinstance(end, str) and DAY_RE.fullmatch(end) else None
+        except ValueError:
+            a = b = None
+        if not a or not b or a > b:
+            raise AppError("Choose a valid date range.")
+        if (b - a).days > 3700:
+            raise AppError("Choose a range of up to ten years.")
+        return a, b
+    raise AppError("Choose a sales period.")
+
+
+def sales_summary(conn, body):
+    """Collected (posted, not voided) sales for a period, aggregated in SQL from the central ledger."""
+    a, b = period_range(body.get("period"), body.get("start"), body.get("end"))
+    start, end = a.isoformat(), b.isoformat()
+    not_void = "NOT EXISTS (SELECT 1 FROM voids v WHERE v.id='void-'||e.kind||'-'||e.client_uuid)"
+    rows = conn.execute(
+        "SELECT e.kind, e.payment, COUNT(*) n, COALESCE(SUM(e.amount_cents),0) cents FROM events e "
+        "WHERE e.kind IN ('service','food') AND e.business_day BETWEEN ? AND ? AND e.status='POSTED' AND "
+        + not_void + " GROUP BY e.kind, e.payment", (start, end)).fetchall()
+    service_cents = sum(r["cents"] for r in rows if r["kind"] == "service")
+    food_cents = sum(r["cents"] for r in rows if r["kind"] == "food")
+    service_count = sum(r["n"] for r in rows if r["kind"] == "service")
+    food_count = sum(r["n"] for r in rows if r["kind"] == "food")
+    payment_cents = {m: 0 for m in ("Cash", "GCash", "Maya", "Card")}
+    for r in rows:
+        payment_cents[r["payment"]] = payment_cents.get(r["payment"], 0) + r["cents"]
+    review = conn.execute(
+        "SELECT COUNT(*) FROM events e WHERE e.kind IN ('service','food') AND e.business_day BETWEEN ? AND ? "
+        "AND e.status LIKE 'REVIEW:%' AND " + not_void, (start, end)).fetchone()[0]
+    void = conn.execute(
+        "SELECT COUNT(*) n, COALESCE(SUM(v.amount_cents),0) cents FROM voids v JOIN events e ON e.client_uuid=v.sale_uuid "
+        "WHERE e.business_day BETWEEN ? AND ? AND v.kind IN ('service','food')", (start, end)).fetchone()
+    total, posted = service_cents + food_cents, service_count + food_count
+    return {"summary": {"period": body.get("period"), "start": start, "end": end,
+                        "totalCents": total, "serviceCents": service_cents, "foodCents": food_cents,
+                        "paidServiceCount": service_count, "foodCount": food_count, "postedCount": posted,
+                        "averageCents": round(total / posted) if posted else 0,
+                        "paymentCents": payment_cents, "reviewCount": review,
+                        "voidCount": void["n"], "voidCents": void["cents"]},
+            "openOrders": len(live_orders_view(conn)["orders"]), "serverTime": iso_now()}
+
+
 def shampoo_yield(conn):
     rows = conn.execute("SELECT payload_json FROM events WHERE kind='chemical' AND status='POSTED'").fetchall()
     releases = [json.loads(r["payload_json"]) for r in rows]
@@ -510,13 +578,26 @@ def client_history(conn, body):
     day = body.get("day")
     if day and (not isinstance(day,str) or not DAY_RE.fullmatch(day)):
         raise AppError("Choose a valid date.")
+    day_from, day_to = body.get("dayFrom"), body.get("dayTo")
+    for value in (day_from, day_to):
+        if value and (not isinstance(value,str) or not DAY_RE.fullmatch(value)):
+            raise AppError("Choose a valid date.")
+    customer_id = body.get("customerId") or ""
+    if not isinstance(customer_id,str) or len(customer_id)>100:
+        raise AppError("Invalid client.")
     offset=body.get("offset",0)
-    if not isinstance(offset,int) or isinstance(offset,bool) or not 0<=offset<=100000:
+    if not isinstance(offset,int) or isinstance(offset,bool) or not 0<=offset<=10**9:
         raise AppError("Invalid page.")
     where=["e.kind IN ('service','food')"]
     params=[]
     if day:
         where.append("e.business_day=?");params.append(day)
+    if day_from:
+        where.append("e.business_day>=?");params.append(day_from)
+    if day_to:
+        where.append("e.business_day<=?");params.append(day_to)
+    if customer_id:
+        where.append("json_extract(e.payload_json,'$.customerId')=?");params.append(customer_id)
     if query:
         where.append("instr(lower(coalesce(json_extract(e.payload_json,'$.customerName'),'')||' '||coalesce(json_extract(e.payload_json,'$.plate'),'')||' '||coalesce(json_extract(e.payload_json,'$.model'),'')||' '||coalesce(e.receipt_no,'')||' '||coalesce(e.ticket_no,'')),lower(?))>0")
         params.append(query)
@@ -581,11 +662,13 @@ def handle(conn, body, *, data_dir, base_url):
             auth.verify_device(conn, body)
         db.audit(conn, action, "ok", role=account["role"], name=account["name"], device=body.get("deviceId"))
         return {"account": account}
-    if action in ("financeView", "financeIncentives"):
+    if action in ("financeView", "financeIncentives", "salesSummary"):
         if body.get("ownerPin"):
             auth.verify_pin(conn, body["ownerPin"])
         else:
             auth.staff_access(conn, body, ("cfo",), latest)
+        if action == "salesSummary":
+            return sales_summary(conn, body)
         return (finance_view(conn, body.get("day"), base_url) if action == "financeView"
                 else weekly_incentives(conn, body.get("saturday")))
     if action == "shampooYield":
