@@ -288,6 +288,41 @@
     'Tesla', 'Tata', 'Mahindra', 'Hino', 'Fuso', 'Yamaha', 'Kawasaki', 'Ducati', 'Harley-Davidson',
     'KTM', 'Royal Enfield'];
 
+  // 1.0.8: models offered after the brand; picking one also sets the vehicle class (price follows it).
+  var MODELS = {
+    Suzuki: [{ name: 'Minivan/Transformer', type: 'mpv' }]
+  };
+
+  function modelOf(value) {
+    var m = /^(\S+)\s+(.*)$/.exec(value);
+    if (!m) return null;
+    var brand = BRANDS.filter(function (b) { return b.toLowerCase() === m[1].toLowerCase(); })[0];
+    if (!brand || !MODELS[brand]) return null;
+    return { brand: brand, rest: m[2] };
+  }
+
+  function modelMatches(value) {
+    var bm = modelOf(value);
+    if (!bm) return [];
+    var q = bm.rest.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return MODELS[bm.brand].filter(function (md) {
+      var n = md.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      return n !== q && (n.indexOf(q) === 0 || md.name.toLowerCase().split(/[^a-z0-9]+/).some(function (w) { return q && w.indexOf(q) === 0; }));
+    }).map(function (md) { return bm.brand + ' ' + md.name; });
+  }
+
+  // Known model typed or picked → choose its class in "Vehicle classification".
+  function applyModelClass(input) {
+    var bm = modelOf(input.value.trim());
+    if (!bm) return;
+    var q = bm.rest.toLowerCase().replace(/[^a-z0-9]/g, '');
+    var md = MODELS[bm.brand].filter(function (x) { return x.name.toLowerCase().replace(/[^a-z0-9]/g, '') === q; })[0];
+    var sel = document.getElementById('type');
+    if (!md || !sel || sel.value === md.type || !sel.querySelector('option[value="' + md.type + '"]')) return;
+    sel.value = md.type;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));   // POS sets the class and re-prices
+  }
+
   // Score: 0 = starts with what was typed, 1 = typed letters appear in order (Hn → Honda).
   function brandMatches(query) {
     var q = query.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -318,6 +353,15 @@
   function closeBrands() { if (brandBox) { brandBox.remove(); brandBox = null; } }
 
   function pickBrand(input, name) {
+    if (modelOf(name)) {                                       // a full "Brand Model" suggestion
+      input.value = name;
+      closeBrands();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      applyModelClass(input);
+      var again = document.getElementById('model');
+      if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+      return;
+    }
     var rest = input.value.replace(/^\S*\s*/, '');            // keep any model already typed
     input.value = name + ' ' + rest;
     closeBrands();
@@ -329,7 +373,7 @@
   function showBrands(input) {
     var value = input.value;
     var typing = value.indexOf(' ') === -1;                    // only while on the first word
-    var list = typing ? brandMatches(value) : [];
+    var list = typing ? brandMatches(value) : modelMatches(value);
     if (!list.length) { closeBrands(); return; }
     var field = input.closest('.field') || input.parentNode;
     if (getComputedStyle(field).position === 'static') field.style.position = 'relative';
@@ -343,7 +387,7 @@
     brandIndex = 0;
     var q = value.trim().length;
     brandBox.innerHTML = list.map(function (name, i) {
-      var shown = name.toLowerCase().indexOf(value.trim().toLowerCase()) === 0 && q
+      var shown = name.toLowerCase().indexOf(value.trim().toLowerCase()) === 0 && q && q < name.length
         ? '<b>' + esc(name.slice(0, q)) + '</b>' + esc(name.slice(q)) : esc(name);
       return '<button type="button" role="option" data-brand="' + esc(name) + '"' + (i === 0 ? ' class="on"' : '') + '>' + shown + '</button>';
     }).join('');
@@ -362,7 +406,11 @@
     function isModel(el) { return el && el.id === 'model' && el.tagName === 'INPUT'; }
     document.addEventListener('focusin', function (ev) { if (isModel(ev.target)) showBrands(ev.target); });
     document.addEventListener('input', function (ev) { if (isModel(ev.target)) showBrands(ev.target); });
-    document.addEventListener('focusout', function (ev) { if (isModel(ev.target)) setTimeout(closeBrands, 150); });
+    document.addEventListener('focusout', function (ev) {
+      if (!isModel(ev.target)) return;
+      var input = ev.target;
+      setTimeout(function () { closeBrands(); if (document.body.contains(input)) applyModelClass(input); }, 150);
+    });
     document.addEventListener('keydown', function (ev) {
       if (!brandBox || !isModel(ev.target)) return;
       if (ev.key === 'ArrowDown') { ev.preventDefault(); moveBrand(1); }
