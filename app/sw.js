@@ -10,7 +10,7 @@ const CACHE = 'aas-one-pos-shell-v39-release-reconciled';
 const SHELL = [
   './',
   './index.html',
-  './aas-shell.js?v=30',
+  './aas-shell.js?v=31',
   './aas-install.js?v=1',
   './aas-reports.js?v=4',
   './aas-drawer.js?v=2',

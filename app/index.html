@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="AestheticAutoSpaPOS">
 <link rel="stylesheet" href="aas-signin.css">
-<script src="aas-shell.js?v=30"></script><script src="aas-install.js?v=1"></script>
+<script src="aas-shell.js?v=31"></script><script src="aas-install.js?v=1"></script>
 <style>
 :root{--bg:#090b0d;--surface:#15171a;--surface2:#1d2024;--line:#343638;--muted:#a6a9ad;--gold:#ffd24b;--gold2:#e4aa18;--white:#f9f9fa;--green:#90dcaf;--red:#ffaaa3;--radius:16px;color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--white);margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px;border-radius:11px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{cursor:not-allowed;opacity:.45}
@@ -256,7 +256,7 @@ function items(){
 }
 function total(){return items().reduce((sum,v)=>sum+Math.round(v.amount*100),0)/100}
 function head(label,desc,right=''){return `<div class="heading"><div><div class="eyebrow">AESTHETIC AUTO SPA</div><h1>${label}</h1><p>${desc}</p></div>${right}</div>`}
-function setTab(next){tab=next;document.querySelectorAll('[data-tab]').forEach(n=>n.classList.toggle('active',n.dataset.tab===next));render()}
+function setTab(next){managerLocalTab=null;tab=next;document.querySelectorAll('[data-tab]').forEach(n=>n.classList.toggle('active',n.dataset.tab===next));render()}
 function render(){const root=document.getElementById('content');if(tab==='checkout')root.innerHTML=renderCheckout();if(tab==='customers')root.innerHTML=renderCustomers();if(tab==='transactions')root.innerHTML=renderTransactions();if(tab==='reports')root.innerHTML=renderReports();if(tab==='settings')root.innerHTML=renderSettings()}
 function renderCheckout(){const brand=currentVehicleBrand();let preferred=db.sales.filter(s=>s.customerId===cart.customerId).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));let recent=[...new Map(preferred.map(s=>[s.vehicleId,s])).values()].slice(0,5);
 return head('New Checkout','Pick customer and vehicle → tap wash and add-ons → record payment.','')+`<div class="checkout"><div class="stack">
@@ -1627,6 +1627,8 @@ async function refreshLiveOrders(root,token){
 
 // Owner/CFO central records: read-only history across all V2 cashier devices.
 let managerLocalBilling=false;
+// Owner/CFO opened this device's own screen (Billing with Delete test sales, Customer Records with Delete customer).
+var managerLocalTab=null;
 let centralPreset=null;   // date range handed over by the Owner/CFO dashboard period
 function managerRecordsScreen(mode){
   const main=document.getElementById('content');
@@ -1634,13 +1636,15 @@ function managerRecordsScreen(mode){
   main.innerHTML=`<section id="centralRecords" data-mode="${esc(mode)}" class="stack">
     <div class="heading"><div><h1>${mode==='tickets'?'Billing · All devices':mode==='customers'?'Client & Vehicle Records':'Transaction History'}</h1><p>Central V2 records · select any client or transaction to view details.</p></div></div>
     ${mode==='tickets'?'<section class="panel" id="centralOpenOrders"><h2>Ongoing wash orders</h2><p class="note">Loading…</p></section><button class="btn" id="centralLocalBilling">Open local cashier billing</button>':''}
+    ${mode==='customers'?'<button class="btn" type="button" id="centralLocalCustomers">Customer list · edit / delete customers</button>':''}
     <form id="centralSearch" class="panel formgrid"><label>Search client, plate, vehicle or receipt<input id="centralQuery" type="search" maxlength="120" placeholder="Search records"></label><label>From date (optional)<input id="centralDate" type="date" value="${mode==='tickets'?esc(manilaDay()):''}"></label><label>To date<input id="centralDateTo" type="date"></label><button class="btn gold" type="submit">Search / Refresh</button></form>
     <p class="note" id="centralRecordStatus" role="status">Loading…</p><div id="centralRecordList"></div><button id="centralNext" class="btn" hidden>Load more</button>
   </section>`;
   const root=main.querySelector('#centralRecords'),token=access.accessKey;
   if(centralPreset&&mode==='transactions'){root.querySelector('#centralDate').value=centralPreset.from;root.querySelector('#centralDateTo').value=centralPreset.to;}
   centralPreset=null;
-  root.querySelector('#centralLocalBilling')?.addEventListener('click',()=>{managerLocalBilling=true;main.innerHTML=window.showTickets()+'<button type="button" class="btn" id="centralBack">Back to all devices</button>';main.querySelector('#centralBack').onclick=()=>{managerLocalBilling=false;managerRecordsScreen(mode);};});
+  root.querySelector('#centralLocalBilling')?.addEventListener('click',()=>{managerLocalBilling=true;managerLocalTab='tickets';render();});
+  root.querySelector('#centralLocalCustomers')?.addEventListener('click',()=>{managerLocalTab='customers';render();});
   let history=[],offset=0,generation=0,clientFilter='';
   function saleCard(row){
     const title=row.customerName||'Client name unavailable';

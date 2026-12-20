@@ -951,8 +951,11 @@
       if (tab === 'finance' && !owner && !cfo) tab = 'home';
       if (tab === 'finance') { financeScreen(); return; }
       if (tab === 'home') { dashboard(); return; }
-      if ((owner||cfo)&&hostedPasswordPOS()&&['customers','transactions','tickets'].indexOf(tab)!==-1) { managerLocalBilling=false; managerRecordsScreen(tab); return; }
+      var localView = typeof managerLocalTab !== 'undefined' && managerLocalTab === tab;
+      if ((owner||cfo)&&hostedPasswordPOS()&&['customers','transactions','tickets'].indexOf(tab)!==-1&&!localView) { managerLocalBilling=false; managerRecordsScreen(tab); return; }
       accessRender();
+      // Production screens stay reachable for Owner/CFO; one tap returns to the all-devices view.
+      if (localView && (owner||cfo)) document.getElementById('content').insertAdjacentHTML('beforeend', '<button type="button" class="btn" data-tab="' + tab + '">Back to all-devices view</button>');
     };
     r.aasDash = true;
     window.render = r;
