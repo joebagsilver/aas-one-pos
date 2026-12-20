@@ -150,12 +150,15 @@ def vehicle_model_key(model):
 
 VEHICLE_CLASSES = {vehicle_model_key(name): kind for name, kind in
                    json.loads(Path(__file__).with_name("vehicle_catalog.json").read_text()).items()}
+# Former or alternate market names that are the same vehicle as a catalog entry (not shown in the dropdown).
+VEHICLE_ALIASES = {vehicle_model_key("Ora Good Cat"): vehicle_model_key("Ora 03")}
 
 def check_receipt(conn, receipt):
     menu = version_menu(conn, receipt.get("menuVersion"))
     if not menu:
         return {"ok": False, "reason": "Menu version unavailable"}
     key = vehicle_model_key(receipt.get("model"))
+    key = VEHICLE_ALIASES.get(key, key) if key not in VEHICLE_CLASSES else key
     overrides = {vehicle_model_key(name): kind for name, kind in menu.get("vehicleModels", {}).items()}
     expected = overrides.get(key, VEHICLE_CLASSES.get(key))
     supplied = receipt.get("vehicleType")
