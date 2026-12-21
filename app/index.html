@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="AestheticAutoSpaPOS">
 <link rel="stylesheet" href="aas-signin.css">
-<script src="aas-shell.js?v=31"></script><script src="aas-install.js?v=1"></script>
+<script src="aas-shell.js?v=32"></script><script src="aas-install.js?v=1"></script>
 <style>
 :root{--bg:#090b0d;--surface:#15171a;--surface2:#1d2024;--line:#343638;--muted:#a6a9ad;--gold:#ffd24b;--gold2:#e4aa18;--white:#f9f9fa;--green:#90dcaf;--red:#ffaaa3;--radius:16px;color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--white);margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px;border-radius:11px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{cursor:not-allowed;opacity:.45}
@@ -1704,6 +1704,80 @@ function managerRecordsScreen(mode){
     });
   });
   void refresh(true);
+}
+
+// Owner/CFO Service Orders: one read-only table of every service order from all devices (central database).
+const ORDER_TABS=[['all','All orders'],['ongoing','Ongoing'],['paid','Paid'],['cancelled','Cancelled'],['voided','Voided'],['review','For review']];
+const ORDER_BADGE={ONGOING:'#ffd24b',PAID:'#90dcaf',CANCELLED:'#a6a9ad',VOIDED:'#ffaaa3',REVIEW:'#ffb86b'};
+const manilaTime=v=>new Date(v).toLocaleString('en-PH',{timeZone:'Asia/Manila',dateStyle:'medium',timeStyle:'short'});
+function serviceOrdersScreen(){
+  const main=document.getElementById('content');
+  if(main.querySelector('#serviceOrders'))return;
+  main.innerHTML=`<section id="serviceOrders" class="stack">
+    <style>#serviceOrders .chips{display:flex;flex-wrap:wrap;gap:8px}#serviceOrders .chip{border-radius:999px;padding:8px 14px;min-height:40px}
+    #serviceOrders .chip.on{background:var(--gold);border-color:var(--gold);color:#151515}
+    #serviceOrders table{width:100%;border-collapse:collapse}#serviceOrders th{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);text-align:left;padding:12px 10px;border-bottom:1px solid var(--line)}
+    #serviceOrders td{padding:14px 10px;border-bottom:1px solid var(--line);vertical-align:top}#serviceOrders td small{display:block;color:var(--muted);margin-top:3px}
+    #serviceOrders .no{color:var(--gold);font-weight:800}#serviceOrders .badge{font-weight:800}#serviceOrders .amt{text-align:right;white-space:nowrap}
+    @media(max-width:760px){#serviceOrders thead{display:none}#serviceOrders tr{display:block;border:1px solid var(--line);border-radius:14px;margin-bottom:10px;padding:6px 4px}
+    #serviceOrders td{display:block;border:0;padding:5px 10px}#serviceOrders .amt{text-align:left}}</style>
+    <div class="heading"><div><h1>Service Orders</h1><p>Every wash order from all devices · read-only · Asia/Manila dates</p></div></div>
+    <form id="ordersSearch" class="panel formgrid"><label>Search<input id="ordersQuery" type="search" maxlength="120" placeholder="Order #, receipt, client or plate"></label>
+      <label>From<input id="ordersFrom" type="date" value="${esc(manilaDay())}"></label><label>To<input id="ordersTo" type="date" value="${esc(manilaDay())}"></label>
+      <button class="btn gold" type="submit">Search orders</button></form>
+    <div class="chips"><button class="btn chip" type="button" id="ordersToday">Today</button><button class="btn chip" type="button" id="ordersMonth">This month</button><button class="btn chip" type="button" id="ordersAll">All dates</button></div>
+    <div class="chips" id="ordersTabs"></div>
+    <p class="note" id="ordersStatus" role="status">Loading…</p>
+    <div class="panel" style="padding:0;overflow:hidden"><table><thead><tr><th>Order</th><th>Vehicle</th><th>Customer</th><th>Status</th><th>Staff</th><th class="amt">Total</th></tr></thead><tbody id="ordersRows"></tbody></table></div>
+    <button id="ordersNext" class="btn" hidden>Load more</button>
+  </section>`;
+  const root=main.querySelector('#serviceOrders'),token=access.accessKey;
+  let filter='all',rows=[],offset=0,generation=0,counts=null,loading=false;
+  const q=id=>root.querySelector(id);
+  function drawTabs(){
+    const total=counts?Object.values(counts).reduce((a,b)=>a+b,0):null;
+    q('#ordersTabs').innerHTML=ORDER_TABS.map(([key,label])=>{const n=key==='all'?total:counts?.[key];
+      return `<button type="button" class="btn chip${filter===key?' on':''}" data-order-filter="${key}">${esc(label)}${n==null?'':' · '+n}</button>`;}).join('');
+  }
+  function line(o){
+    const stale=o.status==='ONGOING'&&o.lastSeenAt&&Date.now()-Date.parse(o.lastSeenAt)>60000;
+    const amount=o.amount==null?'Amount not synced':php(o.amount);
+    const note=o.status==='ONGOING'?'Unpaid · not in sales':o.status==='PAID'?esc(o.method||''):o.status==='VOIDED'?'Voided · not in sales':o.status==='REVIEW'?'Held for review · not in sales':'Cancelled · not in sales';
+    return `<tr><td><span class="no">${esc(o.orderNo||o.receipt||'—')}</span><small>${esc(manilaTime(o.date))}</small>${o.receipt&&o.orderNo?'<small>'+esc(o.receipt)+'</small>':''}</td>
+      <td><b>${esc(o.vehicle||'—')}</b><small>${esc(o.plate||'No plate')}</small></td>
+      <td>${esc(o.customerName||'Client name unavailable')}<small>${esc(o.services||'')}</small></td>
+      <td><span class="badge" style="color:${ORDER_BADGE[o.status]||'inherit'}">${esc(o.status==='REVIEW'?'FOR REVIEW':o.status)}</span>${stale?'<small>STALE · cashier last seen '+esc(manilaTime(o.lastSeenAt))+'</small>':''}</td>
+      <td>${esc(o.staff||(o.status==='ONGOING'?'Waiting for assignment':'—'))}</td>
+      <td class="amt"><b>${esc(amount)}</b><small>${note}</small></td></tr>`;
+  }
+  async function refresh(reset){
+    const serial=++generation;loading=true;
+    if(reset){offset=0;rows=[];}
+    q('#ordersStatus').textContent='Loading orders…';
+    try{
+      const from=q('#ordersFrom').value,to=q('#ordersTo').value;
+      if(from&&to&&from>to)throw Error('The From date must be on or before the To date.');
+      const r=await menuRequest({action:'serviceOrdersView',...accessFields(),status:filter,query:q('#ordersQuery').value.trim(),dayFrom:from||undefined,dayTo:to||undefined,offset},accessEndpoint);
+      if(!root.isConnected||access?.accessKey!==token||serial!==generation)return;
+      if(!Array.isArray(r.orders))throw Error('Orders unavailable');
+      const seen=new Set(rows.map(o=>o.id));rows=rows.concat(r.orders.filter(o=>!seen.has(o.id)));
+      offset=r.nextOffset;counts=r.counts;drawTabs();
+      q('#ordersRows').innerHTML=rows.map(line).join('')||'<tr><td colspan="6"><div class="empty">No matching service orders.</div></td></tr>';
+      q('#ordersNext').hidden=offset==null;
+      q('#ordersStatus').textContent=rows.length+' of '+r.totalCount+' order(s) · '+(from||to?(from||'start')+' to '+(to||'today'):'all dates')+' · updated '+new Date(r.serverTime).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila'})+(offset!=null?' · use Load more for the rest':'');
+    }catch(error){if(root.isConnected&&serial===generation)q('#ordersStatus').textContent='Unable to refresh — showing the last loaded list. '+error.message;}
+    finally{if(serial===generation)loading=false;}
+  }
+  const setRange=(from,to)=>{q('#ordersFrom').value=from;q('#ordersTo').value=to;void refresh(true);};
+  q('#ordersSearch').onsubmit=e=>{e.preventDefault();void refresh(true);};
+  q('#ordersToday').onclick=()=>setRange(manilaDay(),manilaDay());
+  q('#ordersMonth').onclick=()=>{const d=manilaDay();const [y,m]=d.split('-').map(Number);setRange(d.slice(0,8)+'01',d.slice(0,8)+String(new Date(Date.UTC(y,m,0)).getUTCDate()).padStart(2,'0'));};
+  q('#ordersAll').onclick=()=>setRange('','');
+  q('#ordersNext').onclick=()=>{if(offset!=null)void refresh(false);};
+  root.addEventListener('click',e=>{const b=e.target.closest('[data-order-filter]');if(!b)return;filter=b.dataset.orderFilter;void refresh(true);});
+  drawTabs();void refresh(true);
+  // Auto-refresh the first page every 30 s while the screen is open (not while the user is paging).
+  const timer=setInterval(()=>{if(!root.isConnected){clearInterval(timer);return;}if(!loading&&!document.hidden&&rows.length<=100)void refresh(true);},30000);
 }
 
 let managerDashboardDay=manilaDay();

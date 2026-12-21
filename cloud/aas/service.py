@@ -887,6 +887,96 @@ def live_orders_view(conn):
     return {"orders":orders,"serverTime":iso_now()}
 
 
+# Owner/CFO "Service Orders": one read-only list of every service order from all devices.
+# Paid, voided and held-for-review orders come from the ledger (authoritative); ongoing and cancelled
+# orders come from the live order snapshots, skipping any order whose payment has reached the ledger.
+ORDER_FILTERS = ("all", "ongoing", "paid", "cancelled", "voided", "review")
+
+
+def service_orders_view(conn, body):
+    status = body.get("status") or "all"
+    if status not in ORDER_FILTERS:
+        raise AppError("Invalid order status filter.")
+    query = body.get("query", "")
+    if not isinstance(query, str) or len(query.strip()) > 120:
+        raise AppError("Search is too long.")
+    query = query.strip().lower()
+    day_from, day_to = body.get("dayFrom") or "", body.get("dayTo") or ""
+    for value in (day_from, day_to):
+        if value and (not isinstance(value, str) or not DAY_RE.fullmatch(value)):
+            raise AppError("Choose a valid date.")
+    if day_from and day_to and day_from > day_to:
+        raise AppError("The start date must be on or before the end date.")
+    offset = body.get("offset", 0)
+    if not isinstance(offset, int) or isinstance(offset, bool) or not 0 <= offset <= 10**9:
+        raise AppError("Invalid page.")
+
+    def in_range(day):
+        return (not day_from or day >= day_from) and (not day_to or day <= day_to)
+
+    counts = dict.fromkeys(ORDER_FILTERS[1:], 0)
+    live = []
+    for row in conn.execute("SELECT ticket_id,status,created_at,last_seen_at,payload_json FROM live_service_orders "
+                            "WHERE status IN ('OPEN','CANCELLED')"):
+        order = json.loads(row["payload_json"])
+        if conn.execute("SELECT 1 FROM events WHERE kind='service' AND json_extract(payload_json,'$.ticketId')=? LIMIT 1",
+                        (row["ticket_id"],)).fetchone():
+            continue  # paid: the ledger row is listed instead
+        day = manila_day(row["created_at"])
+        text = " ".join(str(order.get(k) or "") for k in ("customerName", "plate", "vehicle", "ticketNo")).lower()
+        if not in_range(day) or (query and query not in text):
+            continue
+        label = "ongoing" if row["status"] == "OPEN" else "cancelled"
+        counts[label] += 1
+        if status in ("all", label):
+            cents = order.get("amountCents")
+            live.append({"id": row["ticket_id"], "orderNo": order.get("ticketNo") or "", "receipt": "",
+                         "date": row["created_at"], "day": day, "status": label.upper(),
+                         "customerName": order.get("customerName") or "", "vehicle": order.get("vehicle") or "",
+                         "plate": order.get("plate") or "", "services": order.get("services") or "",
+                         "staff": order.get("detailers") or "",
+                         "amount": cents / 100 if isinstance(cents, int) else None, "method": "",
+                         "lastSeenAt": row["last_seen_at"] if row["status"] == "OPEN" else None})
+
+    where, params = ["e.kind='service'"], []
+    if day_from:
+        where.append("e.business_day>=?"); params.append(day_from)
+    if day_to:
+        where.append("e.business_day<=?"); params.append(day_to)
+    if query:
+        where.append("instr(lower(coalesce(json_extract(e.payload_json,'$.customerName'),'')||' '||"
+                     "coalesce(json_extract(e.payload_json,'$.plate'),'')||' '||coalesce(json_extract(e.payload_json,'$.model'),'')||' '||"
+                     "coalesce(e.receipt_no,'')||' '||coalesce(e.ticket_no,'')),?)>0")
+        params.append(query)
+    state = "CASE WHEN v.voided_at IS NOT NULL THEN 'voided' WHEN e.status='POSTED' THEN 'paid' ELSE 'review' END"
+    base = " FROM events e LEFT JOIN voids v ON v.sale_uuid=e.client_uuid WHERE " + " AND ".join(where)
+    for label, n in conn.execute("SELECT " + state + " st, COUNT(*) n" + base + " GROUP BY st", params):
+        counts[label] = n
+    ledger, ledger_total = [], 0
+    if status in ("all", "paid", "voided", "review"):
+        sql = base + ("" if status == "all" else " AND " + state + "=?")
+        args = params + ([] if status == "all" else [status])
+        ledger_total = conn.execute("SELECT COUNT(*)" + sql, args).fetchone()[0]
+        for r in conn.execute("SELECT e.*, " + state + " st" + sql + " ORDER BY e.device_time DESC, e.client_uuid DESC LIMIT ?",
+                              (*args, offset + 101)):
+            p = json.loads(r["payload_json"])
+            work = p.get("work") if isinstance(p.get("work"), dict) else {}
+            staff = [str(s.get("name")) for s in (work.get("staff") or []) if isinstance(s, dict) and s.get("name")]
+            items = [str(i.get("name") or "") for i in (p.get("items") or []) if isinstance(i, dict)]
+            amount = amount_value(r)
+            ledger.append({"id": r["client_uuid"], "orderNo": r["ticket_no"] or str(p.get("ticketNo") or ""),
+                           "receipt": r["receipt_no"] or "", "date": r["device_time"], "day": r["business_day"],
+                           "status": r["st"].upper(), "customerName": str(p.get("customerName") or "")[:120],
+                           "vehicle": str(p.get("model") or "")[:120], "plate": str(p.get("plate") or "")[:40],
+                           "services": " + ".join(items)[:300], "staff": " + ".join(staff)[:250],
+                           "amount": amount if amount != "" else None, "method": r["payment"] or "", "lastSeenAt": None})
+    rows = sorted(live + ledger, key=lambda o: (o["date"] or "", o["id"]), reverse=True)
+    total = len(live) + ledger_total
+    page = rows[offset:offset + 100]
+    return {"orders": page, "totalCount": total, "counts": counts,
+            "nextOffset": offset + 100 if offset + 100 < total else None, "serverTime": iso_now()}
+
+
 # ---------------- Shared customer list ----------------
 # Customers were stored only on the device that rang the sale. Every synced paid service sale carries the
 # customer's name, phone, plate and vehicle, so the server rebuilds one shared list for all devices.
@@ -1002,12 +1092,14 @@ def handle(conn, body, *, data_dir, base_url):
     action = body.get("action")
     latest = lambda: latest_menu(conn)  # noqa: E731
 
-    if action in ("syncLiveOrders", "liveOrdersView", "clientHistory"):
+    if action in ("syncLiveOrders", "liveOrdersView", "clientHistory", "serviceOrdersView"):
         from . import password_auth
         if db.get_setting(conn,"password_only","0") != "1":
             raise Denied("Live order monitoring requires standalone password access.")
-        roles = ("owner","cfo") if action in ("liveOrdersView","clientHistory") else ("owner","cfo","cashier")
+        roles = ("owner","cfo") if action in ("liveOrdersView","clientHistory","serviceOrdersView") else ("owner","cfo","cashier")
         actor = password_auth.session(conn, body.get("accessKey"), roles)
+        if action == "serviceOrdersView":
+            return service_orders_view(conn, body)
         return client_history(conn,body) if action == "clientHistory" else (live_orders_view(conn) if action == "liveOrdersView" else sync_live_orders(conn, body, actor))
     if action == "passwordSignIn":
         from . import password_auth
