@@ -18,6 +18,8 @@
     ((db.operations && db.operations.food) || []).forEach(function (s) { if (day(s.createdAt) === d) out.push({ id: s.id, kind: 'food', receipt: s.receiptNo, ticket: '', customer: s.customerName || 'F&B', plate: '', vehicle: '', time: s.createdAt, amountCents: Math.round((Number(s.total) || 0) * 100), status: s.voidedAt ? 'VOID' : 'PAID', synced: !!s.postedAt }); });
     return out;
   }
+  // Same rule as the server: only a sale whose client name carries the word TEST is a test sale.
+  function isTest(t) { return /(^|[^A-Za-z0-9])TEST([^A-Za-z0-9]|$)/i.test(String(t.customer || '')); }
   function removeLocal(kind, id) {
     if (kind === 'service') {
       var sale = (db.sales || []).find(function (s) { return s.id === id; });
@@ -33,7 +35,7 @@
     var root = document.getElementById('dialog');
     var today = typeof manilaDay === 'function' ? manilaDay() : new Date().toISOString().slice(0, 10);
     root.innerHTML = '<div class="modal-cover"><form class="modal" role="dialog" aria-modal="true" aria-label="Delete test sales" style="max-width:720px">' +
-      '<h2>Delete test sales</h2><p class="note">Only for test or fake transactions. Real mistakes should be <b>voided</b> instead. Deleted sales disappear from Billing, sales totals and reports; the server keeps a hidden copy for audit.</p>' +
+      '<h2>Delete test sales</h2><p class="note">Only test sales can be deleted: the client name must contain the word <b>TEST</b>. Genuine sales cannot be deleted; void them instead. Deleted sales disappear from Billing, sales totals and reports; the server keeps a hidden copy for audit.</p>' +
       '<div class="field"><label for="aasDelDay">Paid on</label><input id="aasDelDay" type="date" value="' + today + '"></div>' +
       '<div id="aasDelList" class="stack"><p class="note">Loading…</p></div>' +
       '<div class="field"><label for="aasDelReason">Reason</label><input id="aasDelReason" value="Test transaction" minlength="5" maxlength="150" required></div>' +
@@ -54,10 +56,11 @@
           local.forEach(function (l) { if (!seen[l.id]) rows.push(l); });
           rows.sort(function (a, b) { return String(a.time).localeCompare(String(b.time)); });
           list.innerHTML = rows.length ? rows.map(function (t, i) {
-            return '<label class="line" style="gap:10px;align-items:flex-start;cursor:pointer"><input type="checkbox" data-row="' + i + '" style="width:22px;height:22px;margin-top:2px">' +
+            var test = isTest(t);
+            return '<label class="line" style="gap:10px;align-items:flex-start;cursor:' + (test ? 'pointer' : 'not-allowed') + (test ? '' : ';opacity:.6') + '"><input type="checkbox" data-row="' + i + '"' + (test ? '' : ' disabled') + ' style="width:22px;height:22px;margin-top:2px">' +
               '<span style="flex:1"><b>' + e(t.customer || '—') + '</b> · ' + e([t.vehicle, t.plate].filter(Boolean).join(' ')) +
               '<small style="display:block">' + e(clock(t.time)) + ' · ' + e(t.ticket || t.receipt) + ' · ' + (t.kind === 'food' ? 'F&B' : 'Auto Spa') +
-              (t.status !== 'PAID' ? ' · ' + e(t.status) : '') + (t.synced ? '' : ' · not yet synced') + '</small></span><b>' + peso(t.amountCents) + '</b></label>';
+              (t.status !== 'PAID' ? ' · ' + e(t.status) : '') + (t.synced ? '' : ' · not yet synced') + (test ? '' : ' · genuine sale: void instead') + '</small></span><b>' + peso(t.amountCents) + '</b></label>';
           }).join('') : '<p class="note">No sales on this day.</p>';
         });
     }
@@ -65,12 +68,12 @@
     load();
     form.onsubmit = function (ev) {
       ev.preventDefault();
-      var picked = [].slice.call(list.querySelectorAll('input:checked')).map(function (c) { return rows[+c.dataset.row]; });
+      var picked = [].slice.call(list.querySelectorAll('input:checked')).map(function (c) { return rows[+c.dataset.row]; }).filter(isTest);
       var reason = form.querySelector('#aasDelReason').value.trim(), pw = form.querySelector('#aasDelPw');
       if (!picked.length) { status.textContent = 'Tick the test sales to delete.'; return; }
       if (reason.length < 5) { status.textContent = 'Enter a reason of at least five characters.'; return; }
       var total = picked.reduce(function (n, t) { return n + (t.amountCents || 0); }, 0);
-      if (!confirm('Permanently delete ' + picked.length + ' sale(s) totalling ' + peso(total) + '?\n\n' +
+      if (!confirm('Delete ' + picked.length + ' test sale(s) totalling ' + peso(total) + '?\n\n' +
         picked.map(function (t) { return '• ' + (t.customer || '—') + ' ' + (t.plate || '') + ' ' + peso(t.amountCents); }).join('\n') +
         '\n\nThey will no longer count in sales or reports. This cannot be undone.')) return;
       var button = form.querySelector('button.danger'), secret = pw.value;

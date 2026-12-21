@@ -447,9 +447,19 @@ def sales_report(conn, start, end):
             "transactions": transactions}
 
 
+# A sale counts as a test only when the client name stored on the server carries the word TEST
+# (e.g. "LEOJ BAGTAS TEST 2"). Genuine sales can never be deleted: they are voided instead.
+TEST_SALE_RE = re.compile(r"(?<![A-Za-z0-9])TEST(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def is_test_sale(payload):
+    return isinstance(payload, dict) and bool(TEST_SALE_RE.search(str(payload.get("customerName") or "")))
+
+
 def delete_test_sale(conn, body, actor):
-    """Owner only: remove a test sale from the ledger so it no longer counts anywhere.
-    A full copy (sale, void, payment proof record) is kept in deleted_sales and the audit log."""
+    """Owner only (Owner password re-entered): remove a verified test sale from the ledger so it no longer
+    counts anywhere. A full copy (sale, void, payment proof record) is kept in deleted_sales and the audit
+    log; the payment proof file itself is kept on disk."""
     sale_id, kind, reason = body.get("saleId"), body.get("kind"), body.get("reason")
     if (kind not in ("service", "food") or not isinstance(sale_id, str) or not ID_RE.fullmatch(sale_id)
             or not menu_text(reason) or len(reason.strip()) < 5):
@@ -457,6 +467,14 @@ def delete_test_sale(conn, body, actor):
     row = conn.execute("SELECT * FROM events WHERE client_uuid=? AND kind=?", (sale_id, kind)).fetchone()
     if not row:
         return {"deleted": False, "onServer": False}
+    try:
+        payload = json.loads(row["payload_json"])
+    except ValueError:
+        payload = None
+    if not is_test_sale(payload):
+        db.audit(conn, "deleteTestSale", "refused: not a test sale", role="owner", name=actor, target=sale_id)
+        raise AppError("Only test sales can be deleted (the client name must contain the word TEST). "
+                       "A genuine sale must be voided instead.")
     void = conn.execute("SELECT * FROM voids WHERE sale_uuid=?", (sale_id,)).fetchone()
     proof = conn.execute("SELECT * FROM payment_proofs WHERE sale_uuid=?", (sale_id,)).fetchone()
     now = iso_now()
@@ -471,11 +489,7 @@ def delete_test_sale(conn, body, actor):
     conn.execute("DELETE FROM voids WHERE sale_uuid=?", (sale_id,))
     conn.execute("DELETE FROM payment_proofs WHERE sale_uuid=?", (sale_id,))
     conn.execute("DELETE FROM events WHERE client_uuid=?", (sale_id,))
-    if proof:
-        try:
-            os.remove(proof["file_path"])
-        except OSError:
-            pass
+    # The payment proof file stays on disk; deleted_sales.proof_json still points to it.
     return {"deleted": True, "onServer": True, "receipt": row["receipt_no"]}
 
 
