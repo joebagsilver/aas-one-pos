@@ -1,7 +1,9 @@
 """Owner/CFO Service Orders list: every order from all devices, read-only, ledger first."""
 import uuid
+from datetime import datetime, timedelta, timezone
 from test_sales_periods import sale, setup, push
 from test_password_auth import fields, OWNER
+from aas import service
 
 
 def order(created, status="OPEN", **over):
@@ -72,7 +74,6 @@ def test_service_orders_search_dates_pages_and_roles(env):
     assert one_day["totalCount"] == len([s for s in sales if s["createdAt"].startswith("2026-12-10")]) + 1
     assert not env.call(action="serviceOrdersView", dayFrom="2026-12-20", dayTo="2026-12-01", **fields(cfo))["ok"]
     assert not env.call(action="serviceOrdersView", status="deleted", **fields(cfo))["ok"]
-    assert not env.call(action="serviceOrdersView", **fields(cashier))["ok"]       # cashier: no access
     assert not env.call(action="serviceOrdersView")["ok"]
 
 
@@ -85,3 +86,23 @@ def test_service_orders_view_changes_nothing(env):
     env.conn.commit(); before = snap()
     view(env, owner); view(env, cfo, status="paid", query="a")
     assert snap() == before
+
+
+def test_cashier_sees_only_todays_clients(env):
+    owner, cfo, cashier = setup(env)
+    now = datetime.now(timezone.utc)
+    iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    today = sale(createdAt=iso(now - timedelta(minutes=5)), customerName="Today Client")
+    old = sale(createdAt=iso(now - timedelta(days=3)), customerName="Old Client")
+    for s in (today, old):
+        assert push(env, cashier, "service", s)["status"] == "POSTED"
+    env.call(action="syncLiveOrders", orders=[order(iso(now - timedelta(minutes=2)), customerName="Waiting Today"),
+                                              order(iso(now - timedelta(days=2)), customerName="Old Waiting")], **fields(cashier))
+    names = lambda r: sorted(o["customerName"] for o in r["orders"])
+    mine = view(env, cashier)
+    assert names(mine) == ["Today Client", "Waiting Today"] and mine["dayFrom"] == mine["dayTo"] == service.manila_day(service.iso_now())
+    # Asking for other dates changes nothing for a cashier.
+    for body in ({"dayFrom": "2020-01-01", "dayTo": "2030-12-31"}, {"dayFrom": "", "dayTo": ""}, {"query": "old"}):
+        assert "Old Client" not in names(view(env, cashier, **body)) and "Old Waiting" not in names(view(env, cashier, **body))
+    assert sum(view(env, cashier)["counts"].values()) == 2
+    assert {"Old Client", "Old Waiting"} <= set(names(view(env, owner, dayFrom="", dayTo="")))   # Owner/CFO: all dates

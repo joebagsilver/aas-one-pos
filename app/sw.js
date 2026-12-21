@@ -6,11 +6,11 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v41-service-orders';
+const CACHE = 'aas-one-pos-shell-v42-service-orders-cashier';
 const SHELL = [
   './',
   './index.html',
-  './aas-shell.js?v=32',
+  './aas-shell.js?v=33',
   './aas-install.js?v=1',
   './aas-reports.js?v=4',
   './aas-drawer.js?v=2',

@@ -893,7 +893,7 @@ def live_orders_view(conn):
 ORDER_FILTERS = ("all", "ongoing", "paid", "cancelled", "voided", "review")
 
 
-def service_orders_view(conn, body):
+def service_orders_view(conn, body, role="owner"):
     status = body.get("status") or "all"
     if status not in ORDER_FILTERS:
         raise AppError("Invalid order status filter.")
@@ -907,6 +907,9 @@ def service_orders_view(conn, body):
             raise AppError("Choose a valid date.")
     if day_from and day_to and day_from > day_to:
         raise AppError("The start date must be on or before the end date.")
+    if role == "cashier":
+        # Cashiers see today's clients only (Asia/Manila), whatever dates were asked for.
+        day_from = day_to = manila_day(iso_now())
     offset = body.get("offset", 0)
     if not isinstance(offset, int) or isinstance(offset, bool) or not 0 <= offset <= 10**9:
         raise AppError("Invalid page.")
@@ -973,7 +976,7 @@ def service_orders_view(conn, body):
     rows = sorted(live + ledger, key=lambda o: (o["date"] or "", o["id"]), reverse=True)
     total = len(live) + ledger_total
     page = rows[offset:offset + 100]
-    return {"orders": page, "totalCount": total, "counts": counts,
+    return {"orders": page, "totalCount": total, "counts": counts, "dayFrom": day_from, "dayTo": day_to,
             "nextOffset": offset + 100 if offset + 100 < total else None, "serverTime": iso_now()}
 
 
@@ -1096,10 +1099,10 @@ def handle(conn, body, *, data_dir, base_url):
         from . import password_auth
         if db.get_setting(conn,"password_only","0") != "1":
             raise Denied("Live order monitoring requires standalone password access.")
-        roles = ("owner","cfo") if action in ("liveOrdersView","clientHistory","serviceOrdersView") else ("owner","cfo","cashier")
+        roles = ("owner","cfo") if action in ("liveOrdersView","clientHistory") else ("owner","cfo","cashier")
         actor = password_auth.session(conn, body.get("accessKey"), roles)
         if action == "serviceOrdersView":
-            return service_orders_view(conn, body)
+            return service_orders_view(conn, body, actor["role"])
         return client_history(conn,body) if action == "clientHistory" else (live_orders_view(conn) if action == "liveOrdersView" else sync_live_orders(conn, body, actor))
     if action == "passwordSignIn":
         from . import password_auth

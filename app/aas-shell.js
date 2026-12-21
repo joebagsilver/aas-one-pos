@@ -940,7 +940,7 @@
         b.style.display = owner || (cfo && managerSignedIn()) || (cfo && b.getAttribute('data-tab') === 'finance') ? '' : 'none';
       });
       var ordersButton = document.querySelector('.nav [data-tab=orders]');
-      if (ordersButton) ordersButton.style.display = (owner||cfo)&&hostedPasswordPOS() ? '' : 'none';
+      if (ordersButton) ordersButton.style.display = access&&hostedPasswordPOS() ? '' : 'none';
       document.querySelector('[data-connection]').style.display = owner && !hostedPasswordPOS() ? '' : 'none';
       document.getElementById('queueStatus').hidden = !canOperate();
       document.getElementById('menuStatus').hidden = !canOperate();
@@ -954,7 +954,7 @@
       if (tab === 'finance') { financeScreen(); return; }
       if (tab === 'home') { dashboard(); return; }
       var localView = typeof managerLocalTab !== 'undefined' && managerLocalTab === tab;
-      if (tab === 'orders') { if ((owner||cfo)&&hostedPasswordPOS()&&typeof serviceOrdersScreen==='function') { serviceOrdersScreen(); return; } tab = 'home'; dashboard(); return; }
+      if (tab === 'orders') { if (access&&hostedPasswordPOS()&&typeof serviceOrdersScreen==='function') { serviceOrdersScreen(); return; } tab = 'home'; dashboard(); return; }
       if ((owner||cfo)&&hostedPasswordPOS()&&['customers','transactions','tickets'].indexOf(tab)!==-1&&!localView) { managerLocalBilling=false; managerRecordsScreen(tab); return; }
       accessRender();
       // Production screens stay reachable for Owner/CFO; one tap returns to the all-devices view.
@@ -985,7 +985,7 @@
       if (co) co.innerHTML = '<span class="ico">✦</span>Service Order';
       var tk = nav.querySelector('[data-tab=tickets]');
       if (tk) { tk.innerHTML = '<span class="ico">₱</span>Billing'; nav.insertBefore(tk, co ? co.nextSibling : null); }
-      // Owner/CFO: read-only list of every service order from all devices (hidden for cashiers).
+      // Read-only list of service orders from all devices (cashiers: today only, enforced by the server).
       var so = document.createElement('button');
       so.setAttribute('data-tab', 'orders'); so.style.display = 'none';
       so.innerHTML = '<span class="ico">☰</span>Service Orders';
