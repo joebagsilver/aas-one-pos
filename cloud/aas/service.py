@@ -199,6 +199,16 @@ def record_event(conn, event, actor, device_id):
         reason = (check_payment(data) or ("" if check["ok"] else check["reason"])
                   or check_work(menu, data, lambda tid, shares, proof: auth.equal_text(
                       proof, auth.washer_split_proof(conn, tid, shares))))
+        if not reason and isinstance(data.get("ticketId"), str) and data["ticketId"]:
+            # One service order is paid once. A second, different payment record for the same order (double tap,
+            # two devices) is kept but held for review so it is never counted twice; after a void it may be re-rung.
+            paid = conn.execute(
+                "SELECT e.receipt_no FROM events e WHERE e.kind='service' AND e.status='POSTED' "
+                "AND json_extract(e.payload_json,'$.ticketId')=? "
+                "AND NOT EXISTS (SELECT 1 FROM voids v WHERE v.sale_uuid=e.client_uuid) LIMIT 1",
+                (data["ticketId"],)).fetchone()
+            if paid:
+                reason = "Duplicate payment: this service order is already paid (" + (paid["receipt_no"] or "receipt") + ")"
     elif not reason and kind == "washCompletion":
         wash = next((r for r in menu["services"] if r["id"] == data.get("washId")), None)
         if not wash or wash["category"] != "wash" or not wash["active"] or not menu_text(data.get("ticketNo")):
