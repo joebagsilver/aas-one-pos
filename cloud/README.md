@@ -111,3 +111,27 @@ costs are deliberately left blank by excluding those items. No historical sales 
 The old app and database remain untouched as rollback. Existing outstanding records must be resolved
 before switching the cashier to the new link. The backend runs daily local volume backups; independent
 off-site backups still require configuration. The setup endpoint refuses reuse after activation.
+
+## Online & Messenger bookings
+
+Website and Facebook Messenger bookings arrive at `POST /api/v1/online-bookings`, are saved in `online_bookings`
+and appear in the POS "Online & Messenger Bookings" tab. They are requests, not sales: nothing here writes to the
+ledger, the live orders or the Sheets outbox. Prices are worked out on the server from the live menu. The nightly
+backup covers the new tables because it copies the whole database.
+
+| File | What |
+|---|---|
+| `aas/bookings.py` | Validation, slots and limits, 5-minute duplicate check, price, status changes, Messenger memory (30 days) |
+| `aas/booking_api.py` | Routes under `/api/v1` |
+| `aas/notify.py` | Telegram and optional ntfy alerts, sent right after saving and retried for a day |
+| `app/aas-bookings.js` | POS tab, 15-second check, chime, Convert to Job Order |
+
+| Variable | What |
+|---|---|
+| `BOOKING_WEBHOOK_SECRET` | 32+ random characters, the same value on the website. Bookings are refused (503) until it is set. |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Owner alerts. Off until both are set. |
+| `TELEGRAM_WEBHOOK_SECRET` | 32+ random letters/digits, given to Telegram `setWebhook` as `secret_token`, for the Confirm / Cancel buttons. |
+| `NTFY_TOPIC` | Optional second alert. Carries only the booking code and time, because ntfy topics are readable by anyone who knows the name. |
+
+Defaults: 4 bookings per hourly slot (8 AM to 5 PM starts), 15 per day. Owner/CFO change them in the Bookings tab.
+Rollback: redeploy the previous revision. The two extra tables are ignored by older code.

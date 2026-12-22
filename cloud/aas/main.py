@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, RedirectResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, backup, db, mirror, offsite, service, fresh, menu_update
+from . import auth, backup, booking_api, db, mirror, notify, offsite, service, fresh, menu_update
 from .service import AppError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -44,6 +44,7 @@ async def lifespan(_app):
     if os.environ.get("AAS_WORKERS", "1") == "1":
         threading.Thread(target=mirror.loop, args=(DATA_DIR,), daemon=True, name="sheet-mirror").start()
         threading.Thread(target=backup.loop, args=(DATA_DIR,), daemon=True, name="nightly-backup").start()
+        threading.Thread(target=notify.loop, args=(DATA_DIR,), daemon=True, name="booking-alerts").start()
     yield
 
 
@@ -149,6 +150,8 @@ def health():
                        "offsiteEnabled": offsite.enabled(),
                        "offsiteError": db.get_setting(c, "backup_offsite_error")}}
 
+
+app.include_router(booking_api.router(conn))   # website / Messenger bookings
 
 if FRESH_SETUP:
     @app.get("/setup", response_class=HTMLResponse)

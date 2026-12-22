@@ -87,6 +87,24 @@ CREATE TABLE IF NOT EXISTS sheet_outbox (
   id INTEGER PRIMARY KEY, source TEXT NOT NULL, row_key TEXT NOT NULL,
   enqueued_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT, sent_at TEXT, UNIQUE (source, row_key));
+CREATE TABLE IF NOT EXISTS online_bookings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_code TEXT UNIQUE,
+  source TEXT NOT NULL CHECK (source IN ('website','messenger')),
+  customer_name TEXT NOT NULL, customer_phone TEXT NOT NULL, messenger_psid TEXT,
+  vehicle_type TEXT NOT NULL, vehicle_class TEXT NOT NULL, vehicle_model TEXT NOT NULL DEFAULT '',
+  plate_number TEXT NOT NULL DEFAULT '',
+  service_id TEXT NOT NULL, service_name TEXT NOT NULL, addons_json TEXT NOT NULL DEFAULT '[]',
+  estimated_price REAL, price_kind TEXT NOT NULL CHECK (price_kind IN ('fixed','from','quote')),
+  scheduled_date TEXT NOT NULL, scheduled_time TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','in_bay','completed','cancelled')),
+  ticket_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  notified_at TEXT, ntfy_at TEXT, notify_attempts INTEGER NOT NULL DEFAULT 0, notify_error TEXT);
+CREATE INDEX IF NOT EXISTS online_bookings_slot ON online_bookings(scheduled_date, scheduled_time);
+CREATE INDEX IF NOT EXISTS online_bookings_phone ON online_bookings(customer_phone);
+CREATE TABLE IF NOT EXISTS messenger_threads (
+  psid TEXT PRIMARY KEY, messages_json TEXT NOT NULL DEFAULT '[]', mids_json TEXT NOT NULL DEFAULT '[]',
+  handoff_until TEXT, updated_at TEXT NOT NULL);
 """
 
 _write_lock = threading.Lock()

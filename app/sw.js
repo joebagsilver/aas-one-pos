@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v40-test-sale-guard';
+const CACHE = 'aas-one-pos-shell-v43-online-bookings';
 const SHELL = [
   './',
   './index.html',
@@ -17,6 +17,7 @@ const SHELL = [
   './aas-customers.js?v=2',
   './aas-fnb.js?v=2',
   './aas-testsales.js?v=2',
+  './aas-bookings.js?v=1',
   './aas-signin.css',
   './aas-mobile.css?v=5',
   './img/signin-bg.jpg',
