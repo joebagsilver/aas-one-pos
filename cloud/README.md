@@ -124,7 +124,7 @@ backup covers the new tables because it copies the whole database.
 | `aas/bookings.py` | Validation, slots and limits, 5-minute duplicate check, price, status changes, Messenger memory (30 days) |
 | `aas/booking_api.py` | Routes under `/api/v1` |
 | `aas/notify.py` | Telegram and optional ntfy alerts, sent right after saving and retried for a day |
-| `aas/customer_notice.py` | Tells the customer when a booking is confirmed or cancelled: Messenger, then SMS, else "call the customer" |
+| `aas/customer_notice.py` | Tells the customer when a booking is confirmed, moved or cancelled: Messenger, then SMS, else "call the customer" |
 | `app/aas-bookings.js` | POS tab, 15-second check, chime, Convert to Job Order |
 
 | Variable | What |

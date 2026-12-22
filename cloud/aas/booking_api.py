@@ -108,7 +108,10 @@ def router(get_conn):
         def work(body):
             with db.write(get_conn()) as tx:
                 actor = staff(tx, request)
-                booking = bookings.set_status(tx, booking_id, body.get("status"), body.get("ticket_id"), actor)
+                if "scheduled_date" in body or "scheduled_time" in body:
+                    booking = bookings.reschedule(tx, booking_id, body.get("scheduled_date"), body.get("scheduled_time"), actor)
+                else:
+                    booking = bookings.set_status(tx, booking_id, body.get("status"), body.get("ticket_id"), actor)
             notify.wake.set()           # tells the customer now
             return reply(200, {"ok": True, "booking": booking})
         return await with_body(request, lambda: staff(get_conn(), request), work)
@@ -151,18 +154,25 @@ def router(get_conn):
             sent = tap.get("message") if isinstance(tap, dict) else None
             chat = sent.get("chat") if isinstance(sent, dict) else None
             chat_id = str(chat.get("id")) if isinstance(chat, dict) else ""
-            m = re.fullmatch(r"bk:(confirm|ask|cancel|keep):([0-9]{1,12})", str(tap.get("data") or "")) if chat_id else None
+            m = re.fullmatch(r"bk:(confirm|ask|cancel|keep|move|day|at):([0-9]{1,12})(?::([0-9]{8}|[0-9]{10}))?", str(tap.get("data") or "")) if chat_id else None
             if not m or chat_id != os.environ.get("TELEGRAM_CHAT_ID"):
                 return reply(200, {"ok": True})        # not ours: acknowledge so Telegram stops resending
-            action, booking_id = m.group(1), int(m.group(2))
+            action, booking_id, picked = m.group(1), int(m.group(2)), m.group(3) or ""
+            if len(picked) != {"day": 8, "at": 10}.get(action, 0):
+                return reply(200, {"ok": True})
+            day = f"{picked[:4]}-{picked[4:6]}-{picked[6:8]}"
             note, conn = "", get_conn()
             try:
-                if action in ("confirm", "cancel"):
+                if action in ("confirm", "cancel", "at"):
+                    actor = {"role": "owner", "name": "Telegram"}
                     with db.write(conn) as tx:
-                        booking = bookings.set_status(tx, booking_id, "confirmed" if action == "confirm" else "cancelled",
-                                                      None, {"role": "owner", "name": "Telegram"})
+                        if action == "at":
+                            booking = bookings.reschedule(tx, booking_id, day, picked[8:] + ":00", actor)
+                        else:
+                            booking = bookings.set_status(tx, booking_id, "confirmed" if action == "confirm" else "cancelled",
+                                                          None, actor)
                     notify.wake.set()
-                    note = "Slot confirmed." if action == "confirm" else "Booking cancelled."
+                    note = {"confirm": "Slot confirmed.", "cancel": "Booking cancelled.", "at": "Booking moved."}[action]
                     told = booking.get("notice")
                     note += (" Telling the customer now." if told and told["status"] in ("queued", "sent")
                              else " Please call or text the customer.")
@@ -180,7 +190,7 @@ def router(get_conn):
                     notify.telegram("editMessageText", {
                         "chat_id": chat_id, "message_id": sent.get("message_id"), "parse_mode": "HTML",
                         "text": notify.message(booking) + (f"\n\n<b>{label}</b>" if label else ""),
-                        "reply_markup": notify.buttons(booking, asking=action == "ask")})
+                        "reply_markup": notify.buttons(booking, action, day)})
             except Exception as exc:       # the status is saved; only the chat message is stale
                 log.warning("telegram reply failed: %s", type(exc).__name__)
             return reply(200, {"ok": True})

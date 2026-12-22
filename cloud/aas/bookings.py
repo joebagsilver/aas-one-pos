@@ -281,11 +281,37 @@ def set_status(conn, booking_id, status, ticket_id, actor):
     return {**view(find(conn, booking_id)), "notice": notice(conn, booking_id)}
 
 
+def reschedule(conn, booking_id, day, slot, actor):
+    """The shop picks a new time, so the booking is confirmed at that time and the customer is told."""
+    row = find(conn, booking_id)
+    if row["status"] not in ("pending", "confirmed"):
+        raise Refused(409, f"This booking is already {row['status'].replace('_', ' ')}.", reason="status")
+    day = bookable_day(day)
+    if slot not in SLOTS:
+        raise bad("Choose a start time from 8:00 AM to 5:00 PM.")
+    if datetime.fromisoformat(f"{day}T{slot}:00").replace(tzinfo=service.MANILA) <= manila_now():
+        raise bad("That time has already passed.")
+    if (day, slot) != (row["scheduled_date"], row["scheduled_time"]):      # a double tap sends nothing twice
+        conn.execute("UPDATE online_bookings SET scheduled_date=?, scheduled_time=?, status='confirmed', updated_at=? WHERE id=?",
+                     (day, slot, service.iso_now(), booking_id))
+        db.audit(conn, "onlineBookingMoved", f"{row['scheduled_date']} {row['scheduled_time']}>{day} {slot}",
+                 role=actor["role"], name=actor["name"], target=row["booking_code"])
+        customer_notice.queue(conn, find(conn, booking_id), "rescheduled")
+    elif row["status"] == "pending":
+        return set_status(conn, booking_id, "confirmed", None, actor)
+    return {**view(find(conn, booking_id)), "notice": notice(conn, booking_id)}
+
+
 def notice(conn, booking_id):
     """Was the customer told about the latest confirmation or cancellation?"""
     row = conn.execute("SELECT kind,channel,status FROM booking_notices WHERE booking_id=? ORDER BY id DESC LIMIT 1",
                        (booking_id,)).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    out = dict(row)
+    if out["status"] == "failed":       # ready-made message for the "Send text" button
+        out["text"] = customer_notice.text_for(find(conn, booking_id), out["kind"], "sms")
+    return out
 
 
 def listing(conn, day_from=None, day_to=None, status=None):

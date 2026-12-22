@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   var API = '/api/v1/', POLL_MS = 15000, LINKS = 'aasBookingLinks', HEARD = 'aasBookingHeard';
-  var data = null, error = '', active = null, busy = false, again = false, converting = false, audio = null, installed = false;
+  var data = null, error = '', active = null, busy = false, again = false, converting = false, moving = null, audio = null, installed = false;
   var LABEL = { pending: 'NEW', confirmed: 'CONFIRMED', in_bay: 'IN BAY', completed: 'COMPLETED', cancelled: 'CANCELLED' };
   var CAR = { mpv: 'MPV', suv: 'SUV' };
 
@@ -109,11 +109,22 @@
 
   /* ---------- screen ---------- */
   function told(b) {
-    var n = b.notice, word = n && (n.kind === 'confirmed' ? 'confirmation' : 'cancellation');
-    if (!n || b.status !== n.kind) return '';
+    var n = b.notice, word = n && { confirmed: 'confirmation', rescheduled: 'new time', cancelled: 'cancellation' }[n.kind];
+    if (!n || b.status !== (n.kind === 'rescheduled' ? 'confirmed' : n.kind)) return '';
     if (n.status === 'sent') return '<p class="note">✓ The ' + word + ' was sent to the customer by ' + (n.channel === 'sms' ? 'text message' : 'Messenger') + '</p>';
     if (n.status === 'queued') return '<p class="note">Sending the ' + word + ' to the customer…</p>';
-    return '<p class="security-note">The ' + word + ' was not sent. Please call or text the customer.</p>';
+    return '<p class="security-note">The ' + word + ' was not sent.</p><a class="btn gold" style="display:inline-flex;align-items:center;text-decoration:none;border-radius:11px;margin:0 0 10px" href="sms:' +
+      esc(b.customer_phone) + '?&body=' + encodeURIComponent(n.text || '') + '">✉ Send text (already written)</a>';
+  }
+  function picker(b) {
+    if (!moving || moving.id !== b.id) return '';
+    var now = new Date(Date.now() + 288e5).toISOString(), days = [], html;
+    var chip = function (what, value, label, on) { return '<button type="button" class="chip" aria-pressed="' + !!on + '" style="' + (on ? 'border-color:#ffd24b;color:#ffd24b' : '') + '" data-aas-bk="' + what + '" data-id="' + b.id + '" data-value="' + value + '">' + label + '</button>'; };
+    for (var i = 0; i < 14; i++) days.push(new Date(Date.now() + 288e5 + i * 864e5).toISOString().slice(0, 10));
+    var times = function (d) { return [8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(function (h) { return (h < 10 ? '0' : '') + h + ':00'; }).filter(function (t) { return d + 'T' + t > now.slice(0, 16); }); };
+    html = '<div class="aas-bk-move"><p><b>1. Tap the new day</b></p><div class="choices">' + days.filter(function (d) { return times(d).length; }).map(function (d) { return chip('day', d, esc(dayName(d)), d === moving.day); }).join('') + '</div>';
+    if (moving.day) html += '<p><b>2. Tap the new time</b> — the customer is told right away</p><div class="choices">' + times(moving.day).map(function (t) { return chip('at', t, clock(t)); }).join('') + '</div>';
+    return html + '</div>';
   }
   function card(b) {
     var open = b.status === 'pending' || b.status === 'confirmed';
@@ -126,9 +137,10 @@
       '</div><div style="text-align:right"><strong style="font-size:22px;color:#ffd24b">' + clock(b.scheduled_time) + '</strong><p><b>' + money(b) + '</b></p></div></div>' +
       '<div class="buttons">' + (open ? act('convert', 'Convert to Job Order', 'gold') : '') +
       (b.status === 'pending' ? act('confirm', '✓ Confirm slot', '') : '') +
+      (open ? act('move', moving && moving.id === b.id ? 'Close' : '🗓 Reschedule', '') : '') +
       (b.status === 'in_bay' ? act('complete', 'Mark completed', '') : '') +
       '<a class="btn" href="tel:' + esc(b.customer_phone) + '" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none;border-radius:11px;white-space:nowrap">📞 ' + esc(local(b.customer_phone)) + '</a>' +
-      (open ? act('cancel', 'Cancel booking', 'danger') : '') + '</div></div>';
+      (open ? act('cancel', 'Cancel booking', 'danger') : '') + '</div>' + (open ? picker(b) : '') + '</div>';
   }
   function listHtml() {
     if (!data) return '<div class="empty">' + (error ? esc(error) : 'Loading bookings…') + '</div>';
@@ -297,6 +309,14 @@
     if (!b) return;
     if (act === 'convert') convert(b);
     else if (act === 'confirm') change(b, 'confirmed');
+    else if (act === 'move') { moving = moving && moving.id === b.id ? null : { id: b.id, day: '' }; draw(); }
+    else if (act === 'day') { moving = { id: b.id, day: node.dataset.value }; draw(); }
+    else if (act === 'at') {
+      var day = moving && moving.day;
+      if (!day) return;
+      moving = null;
+      api('PATCH', 'online-bookings/' + b.id, { scheduled_date: day, scheduled_time: node.dataset.value }).catch(function (e) { alert(e.message); }).then(poll);
+    }
     else if (act === 'complete') change(b, 'completed');
     else if (act === 'cancel' && confirm('Cancel booking ' + b.booking_code + ' for ' + b.customer_name + '?')) change(b, 'cancelled');
   });

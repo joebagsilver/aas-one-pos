@@ -1,4 +1,4 @@
-"""Tells the customer when the shop confirms or cancels their booking.
+"""Tells the customer when the shop confirms, moves or cancels their booking.
 
 Messenger customers get it in the chat. Facebook only accepts that within 24 hours of
 the customer's last message, so a refusal falls back to SMS (Semaphore). Website
@@ -35,16 +35,16 @@ def channels(booking):
     return out
 
 
-def queue(conn, booking, status):
+def queue(conn, booking, kind):
     """Called in the same transaction as the status change. Only the latest news is worth sending."""
-    if status not in ("confirmed", "cancelled"):
+    if kind not in ("confirmed", "rescheduled", "cancelled"):
         return
     now = service.iso_now()
     conn.execute("UPDATE booking_notices SET status='replaced', updated_at=? WHERE booking_id=? AND status='queued'",
                  (now, booking["id"]))
     usable = channels(booking)
     conn.execute("INSERT INTO booking_notices(booking_id,kind,channel,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-                 (booking["id"], status, usable[0] if usable else "", "queued" if usable else "failed",
+                 (booking["id"], kind, usable[0] if usable else "", "queued" if usable else "failed",
                   None if usable else "No customer message service is set up.", now, now))
 
 
@@ -55,10 +55,15 @@ def text_for(booking, kind, channel):
     if channel == "sms":        # one 160-character SMS, so each notice costs one credit
         if kind == "confirmed":
             return f"{SHOP}: Booking {booking['booking_code']} CONFIRMED, {at}. Across NFA Maramag, Wao Rd. Changes? Call {CALL}"
+        if kind == "rescheduled":
+            return f"{SHOP}: Booking {booking['booking_code']} MOVED to {at}. Across NFA Maramag, Wao Rd. Changes? Call {CALL}"
         return f"{SHOP}: Sorry, booking {booking['booking_code']} on {at} was cancelled. To rebook, call {CALL}"
     if kind == "confirmed":
         return (f"{SHOP}: Your booking {booking['booking_code']} is CONFIRMED for {at}. {booking['service_name']}. "
                 f"We are across NFA Maramag, Wao Road. To change it, call {CALL}. Salamat!")
+    if kind == "rescheduled":
+        return (f"{SHOP}: Your booking {booking['booking_code']} is MOVED to {at}. {booking['service_name']}. "
+                f"We are across NFA Maramag, Wao Road. If that time does not suit you, call {CALL}. Salamat!")
     return (f"{SHOP}: Sorry, your booking {booking['booking_code']} for {at} was cancelled. "
             f"To choose another time, call {CALL}.")
 

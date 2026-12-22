@@ -264,7 +264,7 @@ def test_telegram_message_and_retry(shop):
                  "Daily Clean", "₱250", "9:00 AM"):
         assert part in msg["text"], part
     buttons = [b["callback_data"] for r in msg["reply_markup"]["inline_keyboard"] for b in r]
-    assert buttons == ["bk:confirm:1", "bk:ask:1"]
+    assert buttons == ["bk:confirm:1", "bk:move:1", "bk:ask:1"]
 
 
 def test_ntfy_has_no_personal_details_and_channels_are_independent(shop, monkeypatch):
@@ -408,6 +408,7 @@ def test_no_message_service_says_call_the_customer(shop, monkeypatch):
     monkeypatch.delenv("META_PAGE_ACCESS_TOKEN", raising=False); monkeypatch.delenv("SEMAPHORE_API_KEY", raising=False)
     book(shop)
     assert patch(shop, 1, status="confirmed").json()["booking"]["notice"]["status"] == "failed"
+    assert "AAS-1001 CONFIRMED" in listing(shop).json()["bookings"][0]["notice"]["text"]     # ready to send by hand
 
 
 def test_converting_a_waiting_car_sends_nothing(notices):
@@ -428,3 +429,40 @@ def test_provider_requests(shop, monkeypatch):
         answer["value"] = refused
         with pytest.raises(customer_notice.Permanent):
             customer_notice.send("sms", b, "hi")
+
+
+def test_reschedule_confirms_the_new_time_and_tells_the_customer(notices):
+    book(notices)
+    move = lambda d, t: patch(notices, 1, scheduled_date=d, scheduled_time=t)
+    b = move(day(2), "14:00").json()["booking"]
+    assert (b["scheduled_date"], b["scheduled_time"], b["status"]) == (day(2), "14:00", "confirmed")
+    assert move(day(2), "14:00").status_code == 200                         # double tap
+    notices.drain()
+    assert len(notices.out) == 1 and "AAS-1001 MOVED to" in notices.out[0][1] and "2:00 PM" in notices.out[0][1]
+    assert len(notices.out[0][1]) <= 160
+    for d, t in ((day(-1), "09:00"), (day(2), "07:00"), (day(2), None), (None, "09:00"), (day(400), "09:00")):
+        assert move(d, t).status_code == 422
+    patch(notices, 1, status="cancelled")
+    assert move(day(3), "09:00").status_code == 409
+    assert notices.client.patch(URL + "/1", json={"scheduled_date": day(3), "scheduled_time": "09:00"}).status_code == 401
+
+
+def test_telegram_reschedule_needs_no_typing(notices, monkeypatch):
+    calls = []
+    monkeypatch.setattr(notify, "telegram", lambda method, body: calls.append(body))
+    book(notices)
+    keys = lambda: [b["callback_data"] for r in calls[-1]["reply_markup"]["inline_keyboard"] for b in r]
+    tap(notices, "bk:move:1")
+    target = "bk:day:1:" + day(2).replace("-", "")
+    assert target in keys()
+    tap(notices, target)
+    pick = "bk:at:1:" + day(2).replace("-", "") + "15"
+    assert pick in keys() and len(keys()) == 11 and all(len(k) <= 64 for k in keys())
+    tap(notices, pick)
+    b = listing(notices).json()["bookings"][0]
+    assert (b["scheduled_date"], b["scheduled_time"], b["status"]) == (day(2), "15:00", "confirmed")
+    notices.drain()
+    assert "MOVED" in notices.out[0][1] and "3:00 PM" in calls[-1]["text"]
+    for junk in ("bk:at:1", "bk:day:1", "bk:at:1:20261399", "bk:at:1:2026139915", "bk:day:1:20261399", "bk:confirm:1:20261224"):
+        assert tap(notices, junk).status_code == 200
+    assert listing(notices).json()["bookings"][0]["scheduled_time"] == "15:00"

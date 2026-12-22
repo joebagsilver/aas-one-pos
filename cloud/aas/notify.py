@@ -65,15 +65,34 @@ def message(b):
     return "\n".join(lines)
 
 
-def buttons(b, asking=False):
-    i = b["id"]
+def day_buttons(i):
+    today = bookings.manila_now().date()
+    days = [today + timedelta(days=n) for n in range(8)]
+    out = [{"text": f"{d:%a %b} {d.day}", "callback_data": f"bk:day:{i}:{d:%Y%m%d}"} for d in days if open_slots(d.isoformat())]
+    return [out[n:n + 2] for n in range(0, len(out), 2)]
+
+
+def open_slots(day):
+    now = bookings.manila_now().strftime("%Y-%m-%dT%H:%M")
+    return [s for s in bookings.SLOTS if f"{day}T{s}" > now]
+
+
+def buttons(b, step="", day=""):
+    """No typing: Reschedule shows the days, then the times."""
+    i, back = b["id"], [{"text": "↩ Back", "callback_data": f"bk:keep:{b['id']}"}]
     if b["status"] not in ("pending", "confirmed"):
         rows = []
-    elif asking:
+    elif step == "move":
+        rows = day_buttons(i) + [back]
+    elif step == "day":
+        times = [{"text": f"{int(s[:2]) % 12 or 12} {'AM' if s < '12' else 'PM'}",
+                  "callback_data": f"bk:at:{i}:{day.replace('-', '')}{s[:2]}"} for s in open_slots(day)]
+        rows = [times[n:n + 3] for n in range(0, len(times), 3)] + [back]
+    elif step == "ask":
         rows = [[{"text": "❌ Yes, cancel it", "callback_data": f"bk:cancel:{i}"}, {"text": "↩ Keep it", "callback_data": f"bk:keep:{i}"}]]
     else:
         confirm = [{"text": "✅ Confirm Slot", "callback_data": f"bk:confirm:{i}"}] if b["status"] == "pending" else []
-        rows = [confirm + [{"text": "❌ Cancel", "callback_data": f"bk:ask:{i}"}]]
+        rows = [confirm + [{"text": "🗓 Reschedule", "callback_data": f"bk:move:{i}"}], [{"text": "❌ Cancel", "callback_data": f"bk:ask:{i}"}]]
     return {"inline_keyboard": rows}
 
 
