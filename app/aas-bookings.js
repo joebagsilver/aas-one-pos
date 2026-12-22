@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   var API = '/api/v1/', POLL_MS = 15000, LINKS = 'aasBookingLinks', HEARD = 'aasBookingHeard';
-  var data = null, error = '', active = null, busy = false, converting = false, audio = null, installed = false;
+  var data = null, error = '', active = null, busy = false, again = false, converting = false, audio = null, installed = false;
   var LABEL = { pending: 'NEW', confirmed: 'CONFIRMED', in_bay: 'IN BAY', completed: 'COMPLETED', cancelled: 'CANCELLED' };
   var CAR = { mpv: 'MPV', suv: 'SUV' };
 
@@ -95,12 +95,16 @@
   }
   function poll() {
     if (!ready()) { data = null; chrome(); return Promise.resolve(); }
-    if (busy || !navigator.onLine) return Promise.resolve();
+    if (busy) { again = true; return Promise.resolve(); }      // check once more when this one ends
+    if (!navigator.onLine) return Promise.resolve();
     busy = true;
     return flushLinks().then(function () { return api('GET', 'online-bookings'); }).then(function (out) {
       data = out; error = '';
       if (out.latest_pending_id > read(HEARD, 0)) { store(HEARD, out.latest_pending_id); chime(); }
-    }).catch(function (e) { error = e.message; }).then(function () { busy = false; chrome(); draw(); });
+    }).catch(function (e) { error = e.message; }).then(function () {
+      busy = false; chrome(); draw();
+      if (again) { again = false; return poll(); }
+    });
   }
 
   /* ---------- screen ---------- */
@@ -262,7 +266,8 @@
     setInterval(poll, POLL_MS);
     window.addEventListener('online', poll);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
-    render(); poll();
+    if (access) render(); else chrome();      // never redraw the sign-in form while someone is typing
+    poll();
   }
 
   /* ---------- buttons ---------- */
