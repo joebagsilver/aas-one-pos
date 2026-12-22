@@ -124,6 +124,7 @@ backup covers the new tables because it copies the whole database.
 | `aas/bookings.py` | Validation, slots and limits, 5-minute duplicate check, price, status changes, Messenger memory (30 days) |
 | `aas/booking_api.py` | Routes under `/api/v1` |
 | `aas/notify.py` | Telegram and optional ntfy alerts, sent right after saving and retried for a day |
+| `aas/customer_notice.py` | Tells the customer when a booking is confirmed or cancelled: Messenger, then SMS, else "call the customer" |
 | `app/aas-bookings.js` | POS tab, 15-second check, chime, Convert to Job Order |
 
 | Variable | What |
@@ -131,7 +132,10 @@ backup covers the new tables because it copies the whole database.
 | `BOOKING_WEBHOOK_SECRET` | 32+ random characters, the same value on the website. Bookings are refused (503) until it is set. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Owner alerts. Off until both are set. |
 | `TELEGRAM_WEBHOOK_SECRET` | 32+ random letters/digits, given to Telegram `setWebhook` as `secret_token`, for the Confirm / Cancel buttons. |
+| `META_PAGE_ACCESS_TOKEN` | Sends confirmations to Messenger customers (Facebook allows it within 24 hours of their last message). |
+| `SEMAPHORE_API_KEY`, `SEMAPHORE_SENDER_NAME` | Sends confirmations by SMS (paid). The sender name is optional and must be approved by Semaphore. |
 | `NTFY_TOPIC` | Optional second alert. Carries only the booking code and time, because ntfy topics are readable by anyone who knows the name. |
 
-Defaults: 4 bookings per hourly slot (8 AM to 5 PM starts), 15 per day. Owner/CFO change them in the Bookings tab.
-Rollback: redeploy the previous revision. The two extra tables are ignored by older code.
+No limit on bookings per hour or per day by default (starts 8 AM to 5 PM). Owner/CFO can set a limit in the Bookings
+tab; 0 means no limit. One phone number can hold 5 open bookings, to stop spam.
+Rollback: redeploy the previous revision. The extra tables are ignored by older code.

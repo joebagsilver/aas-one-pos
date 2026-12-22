@@ -102,6 +102,13 @@ CREATE TABLE IF NOT EXISTS online_bookings (
   notified_at TEXT, ntfy_at TEXT, notify_attempts INTEGER NOT NULL DEFAULT 0, notify_error TEXT);
 CREATE INDEX IF NOT EXISTS online_bookings_slot ON online_bookings(scheduled_date, scheduled_time);
 CREATE INDEX IF NOT EXISTS online_bookings_phone ON online_bookings(customer_phone);
+CREATE TABLE IF NOT EXISTS booking_notices (
+  id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL REFERENCES online_bookings(id),
+  kind TEXT NOT NULL CHECK (kind IN ('confirmed','cancelled')), channel TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued','sent','failed','replaced')),
+  attempts INTEGER NOT NULL DEFAULT 0, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS booking_notices_booking ON booking_notices(booking_id);
+CREATE INDEX IF NOT EXISTS booking_notices_status ON booking_notices(status);
 CREATE TABLE IF NOT EXISTS messenger_threads (
   psid TEXT PRIMARY KEY, messages_json TEXT NOT NULL DEFAULT '[]', mids_json TEXT NOT NULL DEFAULT '[]',
   handoff_until TEXT, updated_at TEXT NOT NULL);

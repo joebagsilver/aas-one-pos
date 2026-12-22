@@ -8,7 +8,7 @@ import json
 import re
 from datetime import date, datetime, timedelta
 
-from . import db, service
+from . import customer_notice, db, service
 from .rules import is_num
 
 VEHICLES = {"motorcycle": "motorcycle", "hatchback": "sedan", "sedan": "sedan", "crossover": "mpv", "mpv": "mpv",
@@ -28,7 +28,7 @@ SLOTS = tuple(f"{h:02d}:00" for h in range(8, 18))      # open 8 AM - 6 PM, last
 MAX_DAYS_AHEAD = 60
 DUPLICATE_MINUTES = 5
 MAX_OPEN_PER_PHONE = 5
-DEFAULTS = {"slot_capacity": 4, "daily_cap": 15, "accepting": True}
+DEFAULTS = {"slot_capacity": 0, "daily_cap": 0, "accepting": True}     # 0 = no limit (Owner, 2026-12-22)
 THREAD_MESSAGES, THREAD_MIDS, THREAD_DAYS = 20, 50, 30
 
 
@@ -94,7 +94,7 @@ def settings(conn):
 
 def save_settings(conn, body, actor):
     out = {}
-    for key, low, high in (("slot_capacity", 1, 20), ("daily_cap", 1, 200)):
+    for key, low, high in (("slot_capacity", 0, 20), ("daily_cap", 0, 200)):
         value = body.get(key)
         if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
             raise bad(f"Enter a whole number from {low} to {high}.")
@@ -110,18 +110,24 @@ def save_settings(conn, body, actor):
 # ---------- slots ----------
 
 def day_slots(conn, day):
-    """Every start time of the day with the places left. Past times are never available."""
+    """Every start time of the day with the places left (None = no limit). Past times are never available."""
     conf = settings(conn)
     taken = {r["scheduled_time"]: r["n"] for r in conn.execute(
         "SELECT scheduled_time, COUNT(*) n FROM online_bookings WHERE scheduled_date=? AND status<>'cancelled' "
         "GROUP BY scheduled_time", (day,))}
-    left_today = max(0, conf["daily_cap"] - sum(taken.values()))
+    left_today = max(0, conf["daily_cap"] - sum(taken.values())) if conf["daily_cap"] else None
     now = manila_now()
     out = []
     for slot in SLOTS:
         future = datetime.fromisoformat(f"{day}T{slot}:00").replace(tzinfo=service.MANILA) > now
-        left = min(left_today, max(0, conf["slot_capacity"] - taken.get(slot, 0))) if future and conf["accepting"] else 0
-        out.append({"time": slot, "remaining": left, "available": left > 0})
+        if not future or not conf["accepting"]:
+            left = 0
+        else:
+            limits = [left_today] if left_today is not None else []
+            if conf["slot_capacity"]:
+                limits.append(max(0, conf["slot_capacity"] - taken.get(slot, 0)))
+            left = min(limits) if limits else None
+        out.append({"time": slot, "remaining": left, "available": left != 0})
     return out, conf, left_today
 
 
@@ -220,7 +226,7 @@ def create(conn, body):
     alternatives = [s["time"] for s in slots if s["available"]]
     if not conf["accepting"]:
         raise Refused(409, "Online booking is closed right now. Please call or message us.", reason="closed", alternatives=[])
-    if not left_today:
+    if left_today == 0:
         raise Refused(409, "That day is fully booked. Please choose another date.", reason="day_full", alternatives=[])
     if slot not in alternatives:
         passed = datetime.fromisoformat(f"{day}T{slot}:00").replace(tzinfo=service.MANILA) <= manila_now()
@@ -270,7 +276,16 @@ def set_status(conn, booking_id, status, ticket_id, actor):
                  (status, ticket_id, service.iso_now(), booking_id))
     db.audit(conn, "onlineBookingStatus", f"{row['status']}>{status}", role=actor["role"], name=actor["name"],
              target=row["booking_code"])
-    return view(find(conn, booking_id))
+    if row["status"] != status:
+        customer_notice.queue(conn, row, status)
+    return {**view(find(conn, booking_id)), "notice": notice(conn, booking_id)}
+
+
+def notice(conn, booking_id):
+    """Was the customer told about the latest confirmation or cancellation?"""
+    row = conn.execute("SELECT kind,channel,status FROM booking_notices WHERE booking_id=? ORDER BY id DESC LIMIT 1",
+                       (booking_id,)).fetchone()
+    return dict(row) if row else None
 
 
 def listing(conn, day_from=None, day_to=None, status=None):
@@ -299,6 +314,7 @@ def listing(conn, day_from=None, day_to=None, status=None):
         item = view(row)
         if row["paid"]:
             item["status"] = "completed"       # its Service Order has been paid
+        item["notice"] = notice(conn, row["id"])
         out.append(item)
     pending = conn.execute("SELECT COUNT(*) n, MAX(id) latest FROM online_bookings WHERE status='pending'").fetchone()
     return {"bookings": out, "pending": pending["n"], "latest_pending_id": pending["latest"] or 0,

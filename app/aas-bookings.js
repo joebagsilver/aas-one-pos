@@ -108,6 +108,13 @@
   }
 
   /* ---------- screen ---------- */
+  function told(b) {
+    var n = b.notice, word = n && (n.kind === 'confirmed' ? 'confirmation' : 'cancellation');
+    if (!n || b.status !== n.kind) return '';
+    if (n.status === 'sent') return '<p class="note">✓ The ' + word + ' was sent to the customer by ' + (n.channel === 'sms' ? 'text message' : 'Messenger') + '</p>';
+    if (n.status === 'queued') return '<p class="note">Sending the ' + word + ' to the customer…</p>';
+    return '<p class="security-note">The ' + word + ' was not sent. Please call or text the customer.</p>';
+  }
   function card(b) {
     var open = b.status === 'pending' || b.status === 'confirmed';
     var act = function (name, label, cls) { return '<button type="button" class="btn ' + cls + '" data-aas-bk="' + name + '" data-id="' + b.id + '">' + label + '</button>'; };
@@ -115,7 +122,7 @@
       '<p><span class="status-label">' + LABEL[b.status] + '</span> <b>' + esc(b.booking_code) + '</b> · ' + (b.source === 'messenger' ? '💬 Messenger' : '🌐 Website') + '</p>' +
       '<h3 class="aas-client">' + esc(b.customer_name) + '</h3>' +
       '<p class="aas-car">' + esc(car(b)) + (b.plate_number ? ' · ' + esc(b.plate_number) : '') + '</p>' +
-      '<p>' + esc(b.service_name) + '</p>' + (b.notes ? '<p class="note">📝 ' + esc(b.notes) + '</p>' : '') +
+      '<p>' + esc(b.service_name) + '</p>' + (b.notes ? '<p class="note">📝 ' + esc(b.notes) + '</p>' : '') + told(b) +
       '</div><div style="text-align:right"><strong style="font-size:22px;color:#ffd24b">' + clock(b.scheduled_time) + '</strong><p><b>' + money(b) + '</b></p></div></div>' +
       '<div class="buttons">' + (open ? act('convert', 'Convert to Job Order', 'gold') : '') +
       (b.status === 'pending' ? act('confirm', '✓ Confirm slot', '') : '') +
@@ -144,8 +151,8 @@
     if (!manager() || !data) return '';
     var s = data.settings;
     return '<details class="panel" id="aasBkSettings" style="margin-top:22px"><summary>Online booking limits</summary><div class="formgrid" style="margin-top:12px">' +
-      '<div class="field"><label for="aasBkSlot">Online bookings per hour</label><input id="aasBkSlot" type="number" min="1" max="20" value="' + s.slot_capacity + '"></div>' +
-      '<div class="field"><label for="aasBkDay">Online bookings per day</label><input id="aasBkDay" type="number" min="1" max="200" value="' + s.daily_cap + '"></div>' +
+      '<div class="field"><label for="aasBkSlot">Online bookings per hour (0 = no limit)</label><input id="aasBkSlot" type="number" min="0" max="20" value="' + s.slot_capacity + '"></div>' +
+      '<div class="field"><label for="aasBkDay">Online bookings per day (0 = no limit)</label><input id="aasBkDay" type="number" min="0" max="200" value="' + s.daily_cap + '"></div>' +
       '<div class="field"><label for="aasBkOn">Online booking</label><select id="aasBkOn"><option value="1"' + (s.accepting ? ' selected' : '') + '>On</option><option value="0"' + (s.accepting ? '' : ' selected') + '>Off</option></select></div>' +
       '</div><button type="button" class="btn gold" data-aas-bk="settings" style="margin-top:12px">Save limits</button></details>';
   }
@@ -291,7 +298,7 @@
     if (act === 'convert') convert(b);
     else if (act === 'confirm') change(b, 'confirmed');
     else if (act === 'complete') change(b, 'completed');
-    else if (act === 'cancel' && confirm('Cancel booking ' + b.booking_code + ' for ' + b.customer_name + '? Let the customer know.')) change(b, 'cancelled');
+    else if (act === 'cancel' && confirm('Cancel booking ' + b.booking_code + ' for ' + b.customer_name + '?')) change(b, 'cancelled');
   });
 
   window.aasBookings = { poll: poll, chimes: 0 };

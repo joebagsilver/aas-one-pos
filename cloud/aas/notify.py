@@ -13,7 +13,7 @@ import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from . import bookings, db
+from . import bookings, customer_notice, db
 
 log = logging.getLogger("aas.notify")
 wake = threading.Event()
@@ -110,8 +110,15 @@ def drain_once(conn, send=send_channel):
     return sent
 
 
+def tell_owner(booking, kind):
+    if telegram_on():
+        telegram("sendMessage", {"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text":
+                 f"⚠️ {booking['booking_code']} was {kind}, but the customer could not be messaged.\n"
+                 f"Please call or text {booking['customer_name']}: {booking['customer_phone']}"})
+
+
 def loop(data_dir):
-    if not (telegram_on() or ntfy_on()):
+    if not (telegram_on() or ntfy_on() or os.environ.get("META_PAGE_ACCESS_TOKEN") or os.environ.get("SEMAPHORE_API_KEY")):
         log.info("booking alerts off (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set)")
         return
     conn = db.connect(os.path.join(data_dir, "aas.sqlite3"))
@@ -119,6 +126,7 @@ def loop(data_dir):
         wake.clear()
         try:
             drain_once(conn)
+            customer_notice.drain_once(conn, tell_owner=tell_owner)
         except Exception:
             log.exception("booking alert loop")
             time.sleep(1)

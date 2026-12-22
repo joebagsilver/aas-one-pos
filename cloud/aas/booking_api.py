@@ -109,6 +109,7 @@ def router(get_conn):
             with db.write(get_conn()) as tx:
                 actor = staff(tx, request)
                 booking = bookings.set_status(tx, booking_id, body.get("status"), body.get("ticket_id"), actor)
+            notify.wake.set()           # tells the customer now
             return reply(200, {"ok": True, "booking": booking})
         return await with_body(request, lambda: staff(get_conn(), request), work)
 
@@ -160,7 +161,11 @@ def router(get_conn):
                     with db.write(conn) as tx:
                         booking = bookings.set_status(tx, booking_id, "confirmed" if action == "confirm" else "cancelled",
                                                       None, {"role": "owner", "name": "Telegram"})
-                    note = "Slot confirmed" if action == "confirm" else "Booking cancelled"
+                    notify.wake.set()
+                    note = "Slot confirmed." if action == "confirm" else "Booking cancelled."
+                    told = booking.get("notice")
+                    note += (" Telling the customer now." if told and told["status"] in ("queued", "sent")
+                             else " Please call or text the customer.")
                 else:
                     booking = bookings.view(bookings.find(conn, booking_id))
             except Refused as exc:

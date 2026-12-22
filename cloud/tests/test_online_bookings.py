@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from aas import bookings, db, notify, service
+from aas import bookings, customer_notice, db, notify, service
 from test_sales_periods import push, sale, setup
 
 SECRET = "s" * 40
@@ -134,7 +134,21 @@ def test_cancelled_booking_does_not_block_a_new_one(shop):
     assert second.status_code == 201 and second.json()["booking"]["booking_code"] != first["booking_code"]
 
 
+def limits(env, slot, daily):
+    r = env.client.put("/api/v1/booking-settings", json={"slot_capacity": slot, "daily_cap": daily, "accepting": True},
+                       headers=bearer(env.owner))
+    assert r.status_code == 200
+
+
+def test_no_limit_by_default(shop):
+    for i in range(30):
+        assert book(shop, customer_phone=f"09170000{i:03d}").status_code == 201
+    slots = shop.client.get("/api/v1/booking-slots", params={"date": day()}, headers={"X-Webhook-Secret": SECRET}).json()["slots"]
+    assert all(s["available"] and s["remaining"] is None for s in slots)
+
+
 def test_full_slot_is_refused_with_other_times(shop):
+    limits(shop, 4, 0)
     for i in range(4):
         assert book(shop, customer_phone=f"0917000000{i}").status_code == 201
     r = book(shop, customer_phone="09170000009")
@@ -156,6 +170,7 @@ def test_daily_cap(shop):
 
 
 def test_simultaneous_requests_never_overbook(shop):
+    limits(shop, 4, 15)
     gate = threading.Barrier(8)
 
     def go(i):
@@ -212,9 +227,9 @@ def test_paid_order_shows_booking_completed(shop):
 def test_settings_only_owner_or_cfo(shop):
     body = {"slot_capacity": 3, "daily_cap": 20, "accepting": False}
     put = lambda a, b: shop.client.put("/api/v1/booking-settings", json=b, headers=bearer(a))
-    assert listing(shop).json()["settings"] == {"slot_capacity": 4, "daily_cap": 15, "accepting": True}
+    assert listing(shop).json()["settings"] == {"slot_capacity": 0, "daily_cap": 0, "accepting": True}
     assert put(shop.staff, body).status_code == 401
-    assert put(shop.owner, {**body, "slot_capacity": 0}).status_code == 422
+    assert put(shop.owner, {**body, "slot_capacity": -1}).status_code == 422
     assert put(shop.owner, {**body, "daily_cap": True}).status_code == 422
     assert put(shop.cfo, body).status_code == 200
     r = book(shop)
@@ -325,3 +340,91 @@ def test_new_tables_are_added_to_an_existing_database(tmp_path):
     db.set_setting(c, "keep", "1")
     db.init(c); db.init(c)
     assert db.get_setting(c, "keep") == "1" and c.execute("SELECT COUNT(*) FROM online_bookings").fetchone()[0] == 0
+
+
+# ---------- telling the customer ----------
+
+@pytest.fixture()
+def notices(shop, monkeypatch):
+    monkeypatch.setenv("META_PAGE_ACCESS_TOKEN", "page-token")
+    monkeypatch.setenv("SEMAPHORE_API_KEY", "sms-key")
+    shop.out, shop.owner_told, shop.fail = [], [], {}
+
+    def sender(channel, b, text):
+        if channel in shop.fail:
+            raise shop.fail[channel]
+        shop.out.append((channel, text))
+    shop.drain = lambda: customer_notice.drain_once(shop.conn, sender=sender, tell_owner=lambda b, k: shop.owner_told.append(k))
+    shop.notice = lambda: listing(shop, day_from=day(0)).json()["bookings"][0]["notice"]
+    return shop
+
+
+def test_customer_is_told_once_when_confirmed(notices):
+    book(notices, customer_name="Win money http://bad.example")
+    notices.drain()
+    assert notices.out == [] and notices.notice() is None                  # nothing before the shop confirms
+    r = patch(notices, 1, status="confirmed").json()["booking"]
+    assert r["notice"] == {"kind": "confirmed", "channel": "sms", "status": "queued"}
+    patch(notices, 1, status="confirmed")
+    notices.drain(); notices.drain()
+    assert len(notices.out) == 1 and notices.notice()["status"] == "sent"
+    channel, text = notices.out[0]
+    assert channel == "sms" and "AAS-1001 CONFIRMED" in text and "9:00 AM" in text and len(text) <= 150
+    assert "bad.example" not in text and text.isascii()
+    patch(notices, 1, status="cancelled"); notices.drain()
+    assert len(notices.out) == 2 and "was cancelled" in notices.out[1][1]
+
+
+def test_messenger_first_then_sms_then_call(notices):
+    book(notices, source="messenger", messenger_psid="123456")
+    notices.fail["messenger"] = customer_notice.Permanent("HTTP 400")       # over 24 hours: Facebook refuses
+    patch(notices, 1, status="confirmed")
+    notices.drain()
+    assert notices.notice() == {"kind": "confirmed", "channel": "sms", "status": "queued"}
+    notices.fail["sms"] = OSError("down sms-key")
+    for _ in range(customer_notice.MAX_TRIES):
+        assert notices.owner_told == []
+        notices.drain()
+    assert notices.notice()["status"] == "failed" and notices.owner_told == ["confirmed"] and notices.out == []
+    assert "sms-key" not in notices.conn.execute("SELECT error FROM booking_notices").fetchone()[0]
+
+
+def test_telegram_confirm_also_tells_the_customer(notices, monkeypatch):
+    calls = []
+    monkeypatch.setattr(notify, "telegram", lambda method, body: calls.append(body))
+    book(notices, source="messenger", messenger_psid="123456")
+    tap(notices, "bk:confirm:1"); notices.drain()
+    assert calls[0]["text"] == "Slot confirmed. Telling the customer now." and notices.out[0][0] == "messenger"
+    assert "is CONFIRMED" in notices.out[0][1] and "Daily Clean" in notices.out[0][1]
+
+
+def test_cancel_replaces_an_unsent_confirmation(notices):
+    book(notices); patch(notices, 1, status="confirmed"); patch(notices, 1, status="cancelled")
+    notices.drain()
+    assert len(notices.out) == 1 and "cancelled" in notices.out[0][1]
+
+
+def test_no_message_service_says_call_the_customer(shop, monkeypatch):
+    monkeypatch.delenv("META_PAGE_ACCESS_TOKEN", raising=False); monkeypatch.delenv("SEMAPHORE_API_KEY", raising=False)
+    book(shop)
+    assert patch(shop, 1, status="confirmed").json()["booking"]["notice"]["status"] == "failed"
+
+
+def test_converting_a_waiting_car_sends_nothing(notices):
+    book(notices); patch(notices, 1, status="in_bay", ticket_id="ticket-0000000001"); notices.drain()
+    assert notices.out == []
+
+
+def test_provider_requests(shop, monkeypatch):
+    monkeypatch.setenv("META_PAGE_ACCESS_TOKEN", "page-token"); monkeypatch.setenv("SEMAPHORE_API_KEY", "sms-key")
+    seen, answer = [], {"value": [{"message_id": 1, "status": "Pending"}]}
+    monkeypatch.setattr(customer_notice, "_open", lambda req: seen.append(req) or answer["value"])
+    b = {"messenger_psid": "123456", "customer_phone": "+639171234567"}
+    customer_notice.send("sms", b, "hi & bye")
+    assert seen[0].full_url == customer_notice.SMS_URL and seen[0].data == b"apikey=sms-key&number=09171234567&message=hi+%26+bye"
+    customer_notice.send("messenger", b, "hi")
+    assert json.loads(seen[1].data)["recipient"] == {"id": "123456"} and "page-token" not in seen[1].full_url
+    for refused in ({"number": ["invalid"]}, [], [{"message_id": 1, "status": "Failed"}]):
+        answer["value"] = refused
+        with pytest.raises(customer_notice.Permanent):
+            customer_notice.send("sms", b, "hi")
