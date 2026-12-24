@@ -716,6 +716,9 @@ updateMenuStatus();
 syncMenu();
 setInterval(syncMenu,300000);
 window.addEventListener('online',syncMenu);
+// Fetch the Owner-published server menu whenever a cashier PWA is reopened.
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void syncMenu();});
+window.addEventListener('pageshow',()=>{void syncMenu();});
 window.addEventListener('offline',()=>{menuReachable=false;updateMenuStatus();});
 
 }
