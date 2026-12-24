@@ -1488,7 +1488,10 @@ function restoreCashierSession() {
     access={role:saved.role,name:saved.name,accountId:saved.accountId,accessKey:saved.accessKey,
       passwordSession:saved.passwordSession,expiresAt:saved.expiresAt};
     if(saved.role==='owner')access.pin=saved.accessKey;
-    accessEndpoint=saved.endpoint;actingStaff=saved.name;tab=['owner','cfo'].includes(access.role)?'home':'checkout';return true;
+    accessEndpoint=saved.endpoint;actingStaff=saved.name;tab=['owner','cfo'].includes(access.role)?'home':'checkout';
+    // Upgrade an existing tab-scoped Owner/CFO login to persistent storage.
+    if(saved.passwordSession && ['owner','cfo'].includes(saved.role))saveCashierSession();
+    return true;
   } catch {clearCashierSession();return false;}
 }
 // The server refused the stored cashier key (revoked, cashier made inactive): sign out on this device.
