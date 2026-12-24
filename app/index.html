@@ -1456,8 +1456,8 @@ document.addEventListener('click',async event=>{
 let access = null;
 let accessEndpoint = '';
 
-// Keep account tokens, never the password. Managers retain the login in
-// their current browser tab across refresh; cashier sessions survive reopening.
+// Keep account tokens, never the password. Persist all authenticated roles
+// across browser/app restarts; server-side expiry and revocation still apply.
 const SESSION_KEY='aas_cashier_session_v1';
 const MANAGER_SESSION_KEY='aas_manager_session_v1';
 function clearCashierSession() {
@@ -1468,17 +1468,17 @@ function saveCashierSession() {
     if(!access||!hasPOSConnection())return;
     const saved={role:access.role,name:access.name,accountId:access.accountId,accessKey:access.accessKey,
       passwordSession:access.passwordSession,expiresAt:access.expiresAt,endpoint:accessEndpoint,deviceId:pairing?.deviceId};
-    if(access.role==='cashier'){
-      sessionStorage.removeItem(MANAGER_SESSION_KEY);localStorage.setItem(SESSION_KEY,JSON.stringify(saved));
-    } else if(access.passwordSession && hostedPasswordPOS() && ['owner','cfo'].includes(access.role)){
-      localStorage.removeItem(SESSION_KEY);sessionStorage.setItem(MANAGER_SESSION_KEY,JSON.stringify(saved));
+    if(access.role==='cashier' || (access.passwordSession && hostedPasswordPOS() && ['owner','cfo'].includes(access.role))){
+      localStorage.setItem(SESSION_KEY,JSON.stringify(saved));
+      sessionStorage.removeItem(MANAGER_SESSION_KEY);
     }
   } catch {}
 }
 function restoreCashierSession() {
   try {
-    const manager=JSON.parse(sessionStorage.getItem(MANAGER_SESSION_KEY)||'null');
-    const saved=manager||JSON.parse(localStorage.getItem(SESSION_KEY)||'null');
+    // Migrate previously tab-scoped manager sessions without losing existing logins.
+    const saved=JSON.parse(localStorage.getItem(SESSION_KEY)||'null')||
+      JSON.parse(sessionStorage.getItem(MANAGER_SESSION_KEY)||'null');
     if(!saved||!['owner','cfo','cashier'].includes(saved.role)||!saved.accountId||!saved.accessKey||
         (saved.expiresAt && saved.expiresAt*1000<=Date.now())||
         !(saved.passwordSession&&hostedPasswordPOS()&&saved.endpoint===location.origin+'/exec' ||
