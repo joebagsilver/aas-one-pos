@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE = 'aas-one-pos-shell-v43-online-bookings';
+const CACHE = 'aas-one-pos-shell-v44-persistent-owner-session';
 const SHELL = [
   './',
   './index.html',
